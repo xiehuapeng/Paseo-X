@@ -52,6 +52,9 @@ def check():
     need(age<300 and not status["errors"],"Review sync status locally")
     with closing(sqlite3.connect((P/"paseo.db").as_uri()+"?mode=ro",uri=True)) as db:
         need({"row","scope_id","seq_start"} <= {r[1] for r in db.execute("PRAGMA table_info(timeline_rows)")},"Timeline schema changed")
+    if (ROOT/"update.json").exists():
+        report=read(ROOT/"update.json")
+        print("Upstream",report["latest"],"as of",time.strftime("%Y-%m-%d",time.localtime(report["checked"])))
     if old==TARGET:
         for name,h in read(STATE)["deployed"].items():
             need(digest(TARGET/name)==h,"Modified sidebar: "+name)
@@ -84,6 +87,7 @@ def select(path):
     cli("plugin","install",str(path))
     need(info()==path and Path(read(P/"config.json")["plugins"][SIDE]["path"])==path,"Plugin selection mismatch")
 def prior():
+    check()
     path=Path(read(STATE)["previous"])
     need((path/"paseo-plugin.json").is_file(),"Previous plugin not found")
     select(path)
@@ -123,7 +127,10 @@ def updates():
     import urllib.request
     with urllib.request.urlopen("https://api.github.com/repos/getpaseo/paseo/releases/latest",timeout=20) as r:
         tag=json.load(r)["tag_name"]
-    print("Pinned",BASE,"latest",tag,"current" if tag=="v"+BASE else "review required; no deployment")
+    ROOT.mkdir(parents=True,exist_ok=True)
+    result={"pinned":BASE,"latest":tag,"checked":int(time.time()),"review":tag!="v"+BASE}
+    (ROOT/"update.json").write_text(json.dumps(result,indent=2),"utf8")
+    print("Pinned",BASE,"latest",tag,"current" if not result["review"] else "review required; no deployment")
 if __name__=="__main__":
     commands={"backup":snapshot,"check":check,"test":test,"rollback":prior,"updates":updates}
     p=argparse.ArgumentParser()
