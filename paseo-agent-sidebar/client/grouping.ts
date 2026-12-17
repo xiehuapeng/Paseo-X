@@ -23,6 +23,10 @@ type Input = {
   hosts: readonly { serverId: string; label: string; status?: string }[];
 };
 
+export function providerGroup(agent: Pick<PluginAgentSnapshot, "labels" | "provider">) {
+  return agent.labels.originAgent || agent.provider;
+}
+
 export function nativeProjectGroup(agent: Pick<PluginAgentSnapshot, "labels">) {
   return agent.labels.nativeProject?.trim() || [];
 }

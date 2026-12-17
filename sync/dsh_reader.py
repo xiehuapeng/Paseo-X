@@ -81,7 +81,7 @@ def _scan(home, known, since):
         row = _cache[f][1]
         if not row or row["id"] != sid or row["cwd"] != cwd:
             continue
-        if sid not in known and row["created"] < since:
+        if sid not in known and (not row["desktop"] or row["created"] < since):
             continue
         rows.append(dict(row, provider="dsh", project=project,
                          updated=mtime / 1e9, ready=row["ready"] and not writer_held(f)))

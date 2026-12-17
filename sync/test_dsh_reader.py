@@ -69,6 +69,12 @@ class ReaderTests(unittest.TestCase):
         self.assertEqual(reader._scan(self.home, set(), 23), [])
         self.assertEqual(reader._scan(self.home, {normal}, 23), rows)
 
+    def test_acp_needs_an_exact_binding(self):
+        sid = self.add(rpc=False)
+        self.build()
+        self.assertEqual(reader._scan(self.home, set(), 0), [])
+        self.assertEqual(reader._scan(self.home, {sid}, 0)[0]["id"], sid)
+
     def test_unfinished_turn(self):
         self.add(done=False)
         self.build()

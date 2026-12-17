@@ -41,6 +41,7 @@ def assets():
 def compare():
     mismatches=[str(f.relative_to(SRC)) for f,d in assets() if not d.is_file() or digest(d)!=digest(f)]
     need(not mismatches,"Runtime differs, review before replacing: "+str(mismatches))
+    need(Path((D/"sync/python-path.txt").read_text("utf-8-sig").strip()).is_file(),"Missing handoff interpreter")
     print("Verified",sum(1 for _ in assets()),"shared and optional files")
 def check():
     old=info()
@@ -74,6 +75,12 @@ def test():
         subprocess.run(["node","--test","tests/*.test.mjs"],cwd=side,check=True)
     else:print("SDK tests need npm ci in sidebar source (release builder only)")
 def select(path):
+    cfg=read(P/"config.json")["plugins"].get(SIDE)
+    need(not (P/"plugin-settings"/SIDE).exists(),"Preserve plugin settings before changing registration")
+    need((path/"paseo-plugin.json").is_file(),"Missing overlay")
+    if cfg:
+        need(cfg.get("source")=="directory" and not cfg.get("required"),"Unexpected plugin source")
+        cli("plugin","remove",SIDE)
     cli("plugin","install",str(path))
     need(info()==path and Path(read(P/"config.json")["plugins"][SIDE]["path"])==path,"Plugin selection mismatch")
 def prior():
@@ -101,6 +108,8 @@ def install(backup):
             dest.write_bytes(data)
             need(dest.read_bytes()==data,rel)
             files[rel]=digest(dest)
+    for rel in ("server/manage.ts","client/grouping.ts","shared/project-links.ts"):
+        need(digest(old/rel)==files[rel],"Live host bindings or grouping changed: "+rel)
     if not (TARGET/"node_modules").exists():
         shutil.copytree("\\\\?\\"+str(old/"node_modules"),"\\\\?\\"+str(TARGET/"node_modules"))
     STATE.write_text(json.dumps({"previous":str(old),"backup":backup,"deployed":files},indent=2),"utf8")
@@ -108,7 +117,7 @@ def install(backup):
         select(TARGET)
         check()
     except Exception:
-        if Path(read(P/"config.json")["plugins"][SIDE]["path"])==TARGET:prior()
+        if read(P/"config.json")["plugins"].get(SIDE,{}).get("path")!=str(old): prior()
         raise
 def updates():
     import urllib.request

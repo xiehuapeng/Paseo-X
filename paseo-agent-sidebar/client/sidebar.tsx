@@ -7,7 +7,7 @@ import {
 } from "@getpaseo/plugin/client";
 import { FlatList, Icon, ProjectIcon, ProviderIcon, ScrollView } from "@getpaseo/plugin/client/ui";
 import { z } from "zod";
-import { assignmentGroup, buildTree, modes, nativeProjectGroup, type Mode, type TreeNode, type Scope } from "./grouping";
+import { assignmentGroup, buildTree, modes, nativeProjectGroup, providerGroup, type Mode, type TreeNode, type Scope } from "./grouping";
 import { CreateSession } from "./create";
 import { ManagePanel } from "./manage";
 import { casual, emptyProjectArchive, view, type Target } from "../shared/manage";
@@ -77,7 +77,7 @@ function Session({ agent, theme, recent, linked }: {
 }) {
   const item = useAgent(agent, a => ({
     name: a.title?.trim() || (a.labels.nativeProject==="随便聊" ? "新会话" : "") || a.cwd.split(/[\\/]/).filter(Boolean).pop() || "未命名会话",
-    provider: a.provider, status: a.status, attention: a.attentionReason,
+    provider: a.provider, origin:a.labels.originAgent, status: a.status, attention: a.attentionReason,
     flagged: a.requiresAttention || (a.provider==="museai" && !!a.metadata.museUnread), when: a.lastActivityAt,
     nativeSync: a.labels.nativeSync,
   }));
@@ -94,7 +94,7 @@ function Session({ agent, theme, recent, linked }: {
     : item.nativeSync === "settling" || item.nativeSync === "pending" ? "待刷新"
     : item.nativeSync === "review" ? "待核对" : null;
   return <>
-    {recent && <ProviderIcon provider={item.provider} hostId={agent.hostId} size={14} color={c.foreground} />}
+    {(recent || (item.origin && item.origin!==item.provider)) && <ProviderIcon provider={item.provider} hostId={agent.hostId} size={14} color={c.foreground} />}
     <Text numberOfLines={1} style={{ flex: 1, color: c.foreground, fontSize: size }}>{item.name}</Text>
     {linked && <View accessible accessibilityLabel="已归入项目，仍使用原目录"><Icon name="Link2" size={13} color={c.foregroundMuted}/></View>}
     {sync && <Text accessibilityLabel={sync === "✓" ? "最近核对的用户消息序列一致" : sync}
@@ -165,7 +165,7 @@ export function SessionSidebar({ theme, layout, active, navigation }: PluginSide
   });
   const agents = useAgents({ where: visibleAgent, orderBy: ["lastActivityAt", "desc"] });
   const byWorkspace = useAgents({ where: visibleAgent, groupBy: a => a.workspace.key });
-  const byProvider = useAgents({ where: visibleAgent, groupBy: a => a.provider });
+  const byProvider = useAgents({ where: visibleAgent, groupBy: providerGroup });
   const byNativeProject = useAgents({ where: visibleAgent, groupBy: nativeProjectGroup });
   const byAssignment = useAgents({where:visibleAgent,groupBy:assignmentGroup});
   const settings = useSettings(preferences);

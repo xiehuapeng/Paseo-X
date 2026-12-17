@@ -69,6 +69,8 @@ def _paseo_route(agent, cwd, targets):
     labels = agent.get("labels") or {}
     intent = labels.get("codexPlacement")
     label = labels.get("nativeProject")
+    if agent.get("previousSessions") and not intent:
+        intent = "casual" if cwd.match("Documents/Codex/*/new-chat-*") else "project"
     # The earlier casual button set only nativeProject.
     if intent == "casual" or (not intent and label == "随便聊" and cwd.match("Documents/Codex/*/new-chat-*")):
         return "随便聊", ("section", section)
@@ -204,7 +206,9 @@ def scan(known, since):
                 if not route:
                     continue
                 project, placement = route
-                if sid in settings.get("thread-project-assignments", {}):
+                if (sid in settings.get("thread-project-assignments", {}) or
+                        any(s["provider"]=="codex" and s["sessionId"]==sid
+                            for s in known[sid].get("previousSessions", []))):
                     placement = None
             else:
                 project = _project(settings, sid, cwd)

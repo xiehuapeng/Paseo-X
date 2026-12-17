@@ -132,7 +132,8 @@ async function readTarget(c: Client, t: Target) {
   if (!p || work.pageInfo.hasMore) throw Error("项目不存在或无法完整列出工作区。");
   const spaces = work.entries.filter(w => w.projectId === t.id);
   const ids = new Set(spaces.map(w => w.id));
-  const sessions = all.filter(a => a.workspaceId && ids.has(a.workspaceId) && !a.archivedAt && (!t.provider || a.provider===t.provider));
+  const sessions = all.filter(a => a.workspaceId && ids.has(a.workspaceId) && !a.archivedAt &&
+    (!t.provider || (a.labels?.originAgent || a.provider)===t.provider));
   const terminals = terms.terminals.filter(t => t.workspaceId && ids.has(t.workspaceId));
   const canArchive = spaces.length > 0 && spaces.every(w => ["directory","local_checkout"].includes(w.workspaceKind));
   return {name:p.projectDisplayName, path:p.projectRootPath, archived:false, count:sessions.length,

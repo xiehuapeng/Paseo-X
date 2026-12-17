@@ -97,6 +97,10 @@ function start() {
     if (!m.method && requests.has(m.id)) {
       const saved = requests.get(m.id);
       requests.delete(m.id);
+      if(saved.expected && !m.error && m.result?.thread?.id!==saved.expected) {
+        print(JSON.stringify({id:m.id,error:{code:-32603,message:'Codex 恢复的会话不匹配'}}));
+        return;
+      }
       if (m.result?.thread && (!root || root.id === m.result.thread.id)) {
         root = {id:m.result.thread.id, ...saved, mode:effective(m.result)};
       }
@@ -150,7 +154,12 @@ async function forward(m,raw) {
   const p = m.params;
   if (m.method === 'initialize') init = p;
   if (m.method === 'thread/start' || m.method === 'thread/resume') {
-    requests.set(m.id,{params:{...p}, fresh:m.method === 'thread/start'});
+    let expected;
+    if (!root && m.method==='thread/start' && process.env.PASEO_AGENT_ID) {
+      try { expected=require('../sync/handoff.cjs').startCodex(m); }
+      catch { throw new Error('无法核实原 Codex 会话。请检查占用或历史差异后再切换。'); }
+    }
+    requests.set(m.id,{params:{...p}, fresh:m.method === 'thread/start',expected});
     prepare(p);
     raw = JSON.stringify(m);
   }
@@ -160,6 +169,10 @@ async function forward(m,raw) {
     raw = JSON.stringify(m);
   }
   if (m.method === 'turn/start' && root && p.threadId === root.id && !root.params.ephemeral) {
+    if (process.env.PASEO_AGENT_ID) {
+      try { if(require('../sync/handoff.cjs').enhance('codex',p.input)) raw=JSON.stringify(m); }
+      catch { throw new Error('上下文补充失败，本轮未发送。'); }
+    }
     const target = sandbox[p.sandboxPolicy?.type] && p.approvalPolicy && !p.permissions
       ? key(p.sandboxPolicy.type,p.approvalPolicy,p.approvalsReviewer) : undefined;
     if (root.fresh) {

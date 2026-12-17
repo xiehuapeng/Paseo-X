@@ -26,8 +26,8 @@ function read(file) {
     if (!users.length) desktop = !!data.source.rpcId;
     users.push(text);
   }
-  if (!desktop || !users.length) return null;
-  return {id: header.id, cwd: header.cwd, created: header.createdAt / 1000, title, users, ready};
+  if (!users.length) return null;
+  return {id: header.id, cwd: header.cwd, created: header.createdAt / 1000, title, users, ready, desktop};
 }
 
 const files = JSON.parse(readFileSync(0, 'utf8'));

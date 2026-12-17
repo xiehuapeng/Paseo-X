@@ -1,6 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { assignmentGroup, buildTree, modes, nativeProjectGroup } from "../client/grouping.ts";
+import { assignmentGroup, buildTree, modes, nativeProjectGroup, providerGroup } from "../client/grouping.ts";
+
+test("切换执行方保留原分组和实际提供方",()=>{
+  const a={provider:"codex",labels:{originAgent:"dsh"}};
+  assert.equal(providerGroup(a),"dsh");
+  assert.equal(a.provider,"codex");
+  assert.equal(providerGroup({provider:"codex",labels:{}}),"codex");
+});
 import { projectLinks } from "../client/project-links.ts";
 
 function ref(kind, hostId, id) {

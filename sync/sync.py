@@ -17,6 +17,7 @@ import agy_reader
 import agy_placement
 import codex_placement
 import codex_reader
+import handoff
 import dsh_reader
 
 HERE = Path(__file__).resolve().parent
@@ -92,31 +93,66 @@ def inventory():
     return by_provider, excluded
 
 
-def conversation(agent_id, row=None):
+def conversation(agent_id, row=None, current=True):
     prompts = row.get("codex_prompts") if row else None
     with closing(sqlite3.connect((HOME / "paseo.db").as_uri()+"?mode=ro",uri=True,timeout=3)) as db:
+        db.execute("BEGIN")
+        switches = handoff.markers(db,agent_id) if row else []
+        spans = handoff.segments(switches,row.get("provider"),row.get("id"),current) if row else [(0,2**63-1,None)]
         users = []
-        records = db.execute("""
-            SELECT r.row FROM timeline_rows r
-            JOIN timeline_scopes s ON s.id=r.scope_id WHERE s.agent_id=?
-            AND s.subagent_id IS NULL AND r.retired_by IS NULL AND r.item_type='user_message'
-            ORDER BY r.seq_start
-        """,(agent_id,))
-        for (raw,) in records:
-            entry = json.loads(raw)
-            if prompts is not None and entry.get("rejected") is True:
-                continue
-            text = entry["item"].get("text") or ""
-            prompt = entry.get("providerPromptText")
-            if prompts is not None and prompt is not None and prompt != text:
+        for start, end, switch in spans:
+            records = db.execute("""
+                SELECT r.row FROM timeline_rows r
+                JOIN timeline_scopes s ON s.id=r.scope_id WHERE s.agent_id=?
+                AND s.subagent_id IS NULL AND r.retired_by IS NULL AND r.item_type='user_message'
+                AND r.seq_start>=? AND r.seq_start<? ORDER BY r.seq_start
+            """,(agent_id,start,end))
+            first = True
+            for (raw,) in records:
+                entry = json.loads(raw)
+                if entry.get("rejected") and (switches or prompts is not None):
+                    continue
+                text = entry["item"].get("text") or ""
+                prompt = entry.get("providerPromptText")
                 i = len(users)
-                if i >= len(prompts) or not codex_reader.attachment_matches(prompts[i],entry,HOME):
-                    # An unverified attachment must not count as a matching prefix.
-                    users = None
-                    break
-                text = prompt
-            if text.strip():
-                users.append(text.strip())
+                if first and switch and switch["context"]["charCount"]:
+                    if prompts is not None:
+                        if i >= len(prompts):
+                            return None, False
+                        mid, parts, images = prompts[i]
+                        if not mid or mid != entry.get("providerMessageId") or len(parts)<2:
+                            return None, False
+                        actual = parts[0]
+                        tail = "\n".join(parts[1:])
+                        if images or len(parts)>2:
+                            stripped = dict(entry, providerPromptText=tail)
+                            if not codex_reader.attachment_matches((mid,parts[1:],images),stripped,HOME):
+                                return None, False
+                        elif tail != text:
+                            return None, False
+                        if not prompt or not prompt.endswith("\n"+tail):
+                            return None, False
+                        prefix = prompt[:-len(tail)-1]
+                        text = "\n".join(parts)
+                    else:
+                        if i >= len(row["users"]):
+                            return None, False
+                        native = row["users"][i]
+                        actual, marker, tail = native.rpartition(handoff.END)
+                        if not marker or tail.strip()!=text.strip():
+                            return None, False
+                        actual += marker
+                        prefix = (prompt or "").rpartition(handoff.END)[0]+marker
+                        text = native
+                    if not handoff.verify_prefix(HOME,agent_id,start,switch,prefix,actual):
+                        return None, False
+                elif prompts is not None and prompt is not None and prompt != text:
+                    if i >= len(prompts) or not codex_reader.attachment_matches(prompts[i],entry,HOME):
+                        return None, False
+                    text = prompt
+                if text.strip():
+                    users.append(text.strip())
+                    first = False
         pending = db.execute("SELECT 1 FROM agent_message_queue_items WHERE recipient_id=? LIMIT 1",
                              (agent_id,)).fetchone()
     return users, bool(pending)
@@ -257,6 +293,9 @@ def process(row,agent,cycle,config,apply):
     else:
         past,queued=conversation(agent["id"],row)
         state=compare(row,past)
+        if state=="pending" and agent.get("previousSessions"):
+            # Legacy whole-thread replay cannot splice different native segments.
+            state="review"
         if queued or not available(cycle.get(agent["id"])):
             return "busy"
     if not stable(row,now):
@@ -369,6 +408,16 @@ def cycle(config, apply):
     current=live()
     result={"started":time.time(),"apply":apply,"counts":{},"items":{},"errors":{}}
     if apply:
+        # A new segment may not have received its native ID yet.
+        for path in (HOME / "agents").rglob("*.json"):
+            a=json.loads(path.read_text("utf-8-sig"))
+            if (a.get("previousSessions") and not (a.get("labels") or {}).get("originAgent")
+                    and available(current.get(a["id"]))):
+                try:
+                    cli("agent","update",a["id"],"--label","originAgent="+a["previousSessions"][0]["provider"])
+                    # The CLI merges labels with current server-side state.
+                except RuntimeError:
+                    result["errors"]["origin:"+a["id"]]="update"
         bound=set(config["bound"])
         bound.update(p+":"+s for p in jobs for s in jobs[p])
         bound.update(p+":"+s for p,s in excluded)

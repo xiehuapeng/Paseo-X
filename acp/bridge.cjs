@@ -20,6 +20,7 @@ const child = spawn(binary,args,{env,windowsHide:true,stdio:['pipe','pipe','inhe
 const probe = env.NO_BROWSER === 'true' && !env.PASEO_AGENT_ID;
 const catalog = require('./model-catalog.cjs').forProvider(provider);
 const opening = new Set();
+const restored = new Map();
 const send = msg => process.stdout.write(JSON.stringify(msg)+'\n');
 const answer = (id,result) => send({jsonrpc:'2.0',id,result});
 const input = createInterface({input:process.stdin,crlfDelay:Infinity});
@@ -48,7 +49,20 @@ input.on('line',line=>{
     return;
   }
   if(!probe && (msg.method==='session/new'||msg.method==='session/load'))opening.add(msg.id);
-  if(msg.method==='session/load' && ['dsh','agydesktop'].includes(provider))
+  if(!probe && env.PASEO_AGENT_ID && ['dsh','agydesktop'].includes(provider)) {
+    try {
+      if(msg.method==='session/new') {
+        const sid=require('../sync/handoff.cjs').startACP(provider,msg);
+        if(sid){restored.set(msg.id,sid);line=JSON.stringify(msg);}
+      } else if(msg.method==='session/prompt' && require('../sync/handoff.cjs').enhance(provider,msg.params.prompt)) {
+        line=JSON.stringify(msg);
+      }
+    } catch {
+      opening.delete(msg.id);
+      return send({jsonrpc:'2.0',id:msg.id,error:{code:-32603,message:'无法核实原会话或交接记录，请检查占用和历史差异。'}});
+    }
+  }
+  if(!restored.has(msg.id) && msg.method==='session/load' && ['dsh','agydesktop'].includes(provider))
     startReplay(msg.id,msg.params.sessionId);
   if(provider==='dsh' && msg.id!=null && msg.method) {
     pending.set(msg.id,{method:msg.method,sessionId:msg.params?.sessionId});
@@ -61,6 +75,20 @@ input.on('line',line=>{
 output.on('line',line=>{
   if(opening.size){
     const envelope=JSON.parse(line);
+    // Loading a previous ACP thread can replay it. Paseo already owns those rows.
+    if(restored.size && envelope.method==='session/update' &&
+        [...restored.values()].includes(envelope.params.sessionId)) return;
+    if(!envelope.method && restored.has(envelope.id)) {
+      const sid=restored.get(envelope.id);
+      restored.delete(envelope.id);
+      if(envelope.result) {
+        if(envelope.result.sessionId && envelope.result.sessionId!==sid) {
+          delete envelope.result;
+          envelope.error={code:-32603,message:'恢复的原生会话不匹配'};
+        } else envelope.result.sessionId=sid;
+        line=JSON.stringify(envelope);
+      }
+    }
     if(!envelope.method && opening.delete(envelope.id) && envelope.result)
       catalog.observe(envelope.result);
   }
