@@ -7,7 +7,7 @@ from host_profile import extract,render
 
 SRC=Path(__file__).resolve().parents[1]
 BASE="0.21.4"
-VERSION=BASE+"-x.1"
+VERSION=BASE+"-x.2"
 ROOT=D/"Paseo-X"
 SIDE="paseo-agent-sidebar"
 QUOTA="agy-desktop-usage"
@@ -86,19 +86,47 @@ def select(path):
         cli("plugin","remove",SIDE)
     cli("plugin","install",str(path))
     need(info()==path and Path(read(P/"config.json")["plugins"][SIDE]["path"])==path,"Plugin selection mismatch")
+def put(f,data):
+    tmp=f.with_name(f.name+".x2-tmp")
+    tmp.write_bytes(data)
+    tmp.replace(f)
+
 def prior():
-    check()
-    path=Path(read(STATE)["previous"])
-    need((path/"paseo-plugin.json").is_file(),"Previous plugin not found")
-    select(path)
+    m=read(STATE)
+    old=Path(m["previous"])
+    need(old.is_dir(),"Prior sidebar unavailable")
+    for name,dest in quota_files():
+        src=ROOT/"previous-x1"/name
+        need(digest(src)==m["originals"][name],"Rollback file changed")
+        put(dest,src.read_bytes())
+    cli("plugin","reload",QUOTA)
+    if read(P/"config.json")["plugins"].get(SIDE,{}).get("path")!=str(old):
+        select(old)
+    print("x.1 plugin and sampler restored; keep user data")
+
+def quota_files():
+    return [("sampler/sample.cjs",L/"AntigravityQuota/sample.cjs"),
+            (QUOTA+"/index.server.ts",D/QUOTA/"index.server.ts"),
+            (QUOTA+"/paseo-plugin.json",D/QUOTA/"paseo-plugin.json")]
+
 def install(backup):
     old=info()
-    check()
-    if old==TARGET:return
-    need(backup and (L/"PaseoX-Recovery"/backup/"inventory.json").is_file(),"Run backup first")
-    m=read(L/"PaseoX-Recovery"/backup/"inventory.json")
-    need(m["host"]==os.environ["COMPUTERNAME"] and Path(m["sources"]["sidebar"])==old,"Use a backup from this host and current plugin")
+    if old==TARGET:
+        check()
+        return
+    need(old==ROOT/"releases"/(BASE+"-x.1")/SIDE,"Expected x.1")
+    originals=read(ROOT/("rollback-"+BASE+"-x.1.json"))["deployed"]
+    need(all(digest(old/f)==h for f,h in originals.items()),"Existing sidebar changed")
+    need(not (P/"plugin-settings"/SIDE).exists(),"Retain plugin settings")
     profile=extract(old)
+    prev=ROOT/"previous-x1"
+    hashes={}
+    for name,dest in quota_files():
+        copy=prev/name
+        need(digest(dest)==digest(ROOT/"kit"/name),"x.1 runtime drift: "+name)
+        copy.parent.mkdir(parents=True,exist_ok=True)
+        shutil.copyfile(dest,copy)
+        hashes[name]=digest(copy)
     TARGET.mkdir(parents=True,exist_ok=True)
     files={}
     src=SRC/SIDE
@@ -109,20 +137,22 @@ def install(backup):
             dest=TARGET/rel
             dest.parent.mkdir(parents=True,exist_ok=True)
             data=render(rel,f.read_bytes(),profile)
-            dest.write_bytes(data)
+            put(dest,data)
             need(dest.read_bytes()==data,rel)
             files[rel]=digest(dest)
-    for rel in ("server/manage.ts","client/grouping.ts","shared/project-links.ts"):
-        need(digest(old/rel)==files[rel],"Live host bindings or grouping changed: "+rel)
+    need(extract(TARGET)==profile,"Host bindings changed")
     if not (TARGET/"node_modules").exists():
         shutil.copytree("\\\\?\\"+str(old/"node_modules"),"\\\\?\\"+str(TARGET/"node_modules"))
-    STATE.write_text(json.dumps({"previous":str(old),"backup":backup,"deployed":files},indent=2),"utf8")
+    STATE.write_text(json.dumps({"previous":str(old),"originals":hashes,"deployed":files},indent=2),"utf8")
     try:
         select(TARGET)
+        for name,dest in quota_files():put(dest,(SRC/name).read_bytes())
+        cli("plugin","reload",QUOTA)
         check()
     except Exception:
-        if read(P/"config.json")["plugins"].get(SIDE,{}).get("path")!=str(old): prior()
+        prior()
         raise
+
 def updates():
     import urllib.request
     with urllib.request.urlopen("https://api.github.com/repos/getpaseo/paseo/releases/latest",timeout=20) as r:

@@ -12,6 +12,13 @@ type Client = ReturnType<typeof createHostClient>;
 type Input = RpcInput<typeof manage>;
 const changed = "内容已变化，请返回重新核对。";
 
+export function quotaPeer(){
+  const laptop=hostname()==="LAPTOP-EXAMPLE";
+  const peer=laptop?"host-example-1":"host-example-0";
+  const endpoint=remoteHost(peer);
+  return {label:laptop?"笔记本" as const:"台式机" as const,peer,endpoint:endpoint??""};
+}
+
 function remoteHost(hostId:string) {
   if (hostname() === "LAPTOP-EXAMPLE" && hostId === "host-example-1") return "ssh://peer-0";
   if (hostname() === "DESKTOP-EXAMPLE" && hostId === "host-example-0") return "ssh://peer-1";

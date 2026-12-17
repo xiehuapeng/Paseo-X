@@ -9,6 +9,7 @@ import { FlatList, Icon, ProjectIcon, ProviderIcon, ScrollView } from "@getpaseo
 import { z } from "zod";
 import { assignmentGroup, buildTree, modes, nativeProjectGroup, providerGroup, type Mode, type TreeNode, type Scope } from "./grouping";
 import { CreateSession } from "./create";
+import { QuotaPanel } from "./quota";
 import { ManagePanel } from "./manage";
 import { casual, emptyProjectArchive, view, type Target } from "../shared/manage";
 
@@ -128,6 +129,7 @@ function ProjectChoice({project, theme, onPress}:{
 }
 
 export function SessionSidebar({ theme, layout, active, navigation }: PluginSidebarViewProps) {
+  const [quota,setQuota]=useState(false);
   const [createNode,setCreateNode] = useState<TreeNode|null>(null);
   const [target,setTarget] = useState<Target|"archives"|null>(null);
   const [choose,setChoose] = useState<{projects:ProjectRef[];provider?:string}>();
@@ -183,6 +185,7 @@ export function SessionSidebar({ theme, layout, active, navigation }: PluginSide
   const height = layout.compact ? 44 : 30;
   const hit = layout.compact ? 40 : 25;
   if (createNode) return <CreateSession {...{layout,theme,navigation}} node={createNode} markers={markers} onClose={()=>setCreateNode(null)} />;
+  if (quota) return <QuotaPanel theme={theme} close={()=>setQuota(false)}/>;
   if (target) return <ManagePanel {...{target,layout,theme}} onClose={()=>{setTarget(null);setRefresh(x=>x+1)}}
     shortcuts={projects.flatMap(g=>g.items.filter(p=>hidden.has(p.hostId+"/"+p.id)).map(p=>({
       hostId:p.hostId,id:p.id,name:g.title || p.id,
@@ -284,6 +287,7 @@ export function SessionSidebar({ theme, layout, active, navigation }: PluginSide
           fontSize: size, fontWeight: mode === id ? "600" : "400", color: mode === id ? c.foreground : c.foregroundMuted,
         }}>{modes[id]}</Text>
       </Pressable>)}
+      {action("共享额度","Gauge",()=>setQuota(true))}
       {action("归档、隐藏与回收站","Archive",()=>setTarget("archives"))}
     </View>
     {!!failure && <Pressable onPress={()=>setFailure("")}><Text style={{fontSize:size,color:c.statusDanger,padding:8}}>{failure}</Text></Pressable>}

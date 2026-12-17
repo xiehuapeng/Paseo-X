@@ -1,105 +1,50 @@
-import { homedir } from "node:os";
-import { join, isAbsolute, basename } from "node:path";
-import { readFileSync, existsSync, writeFileSync, renameSync } from "node:fs";
-import { z } from "zod";
-import { execCommand, type PluginServerContext } from "@getpaseo/plugin/server";
-import { hashAccountKey, toneFromUsedPct, unavailable, windowFromUsedPct, type UsageScope, type UsageReport } from "@getpaseo/plugin/server/usage";
+import {homedir} from "node:os";
+import {join} from "node:path";
+import {readFileSync,existsSync} from "node:fs";
+import {z} from "zod";
+import type {PluginServerContext} from "@getpaseo/plugin/server";
+import {hashAccountKey,toneFromUsedPct,windowFromUsedPct,type UsageReport} from "@getpaseo/plugin/server/usage";
 
-const bucket = z.object({
-  id:z.string(), remaining_fraction:z.number().min(0).max(1).nullish(),
-  reset_time:z.string().nullish(), disabled:z.boolean().optional()
-});
-const quota = z.object({status:z.literal("SUCCESS"), command:z.object({
-  name:z.literal("usage"), data:z.object({groups:z.array(z.object({buckets:z.array(bucket)}))})
-})});
-const labels:Record<string,string> = {
-  "gemini-weekly":"Gemini · 每周", "gemini-5h":"Gemini · 5 小时",
-  "3p-weekly":"Claude / GPT · 每周", "3p-5h":"Claude / GPT · 5 小时"
-};
-type Reading = {remainingPct:number,observedAt:string,resetsAt:string|null,source:string};
-type Official = {fetchedAt:string,windows:Array<{id:string,remainingPct:number,resetsAt:string|null}>};
-
-function stamp(value:string) {
-  const d=new Date(value);
-  return [d.getMonth()+1,d.getDate()].join("/")+" "+d.toTimeString().slice(0,5);
+const labels:Record<string,string>={"gemini-weekly":"Gemini · 每周","gemini-5h":"Gemini · 5 小时",
+  "3p-weekly":"Claude / GPT · 每周","3p-5h":"Claude / GPT · 5 小时"};
+const dir=process.env.PASEO_HOME||join(homedir(),".paseo");
+function read(path:string){return existsSync(path)?JSON.parse(readFileSync(path,"utf8").replace(/^\uFEFF/,"")):null}
+function account(){
+  const name=read(join(process.env.APPDATA!,"Antigravity","app_storage.json"))?.["agy.onboarding.lastLoginUsername"];
+  return name?.trim()?hashAccountKey("agy:"+name.trim().toLowerCase()):"";
+}
+function report():UsageReport{
+  const state=read(join(dir,"quota-x2.json"));
+  const now=Date.now(),key=account();
+  const rows:{id:string;at:number;pct:number;reset:number|null;host:string;source:string}[]=
+    key && state?.agy===key ? state.rows.filter((r:{id:string;at:number;reset:number|null})=>
+      Object.hasOwn(labels,r.id)&&(r.reset===null?now-r.at<86400000:r.reset>now)):[];
+  if(!rows.length)return {status:"available",windows:[],details:[{id:"empty",label:"没有有效快照",value:"侧栏 → 共享额度 → 查官方"}]};
+  const windows=rows.map(r=>{
+    const weekly=r.id.endsWith("weekly");
+    return windowFromUsedPct({id:r.id,label:labels[r.id],shortLabel:(r.id.startsWith("3p")?"Claude/GPT ":"")+(weekly?"wk":"5h"),
+      summary:r.id.startsWith("gemini-"),utilizationPct:100-r.pct,tone:toneFromUsedPct(100-r.pct),
+      durationSeconds:weekly?604800:18000,resetsAt:r.reset?new Date(r.reset).toISOString():null});
+  });
+  const details=[...new Set(rows.map(r=>{
+    const d=new Date(r.at);
+    return r.host+" · "+r.source+" "+(d.getMonth()+1)+"/"+d.getDate()+" "+d.toTimeString().slice(0,5)+(now-r.at>=1800000?" · 已过时":"");
+  }))].map((value,i)=>({id:"source"+i,label:"数据来源",value}));
+  details.push({id:"query",label:"精确额度与官方查询",value:"侧栏 → 共享额度"});
+  return {status:"available",observedAt:new Date(Math.min(...rows.map(r=>r.at))).toISOString(),windows,details};
 }
 
-function localReport(profile:string, officialPath:string): UsageReport {
-  const latest=join(profile,"quota-latest.json");
-  const values:Record<string,Reading>=existsSync(latest) ? JSON.parse(readFileSync(latest,"utf8")).windows : {};
-  if (existsSync(officialPath)) {
-    const manual:Official=JSON.parse(readFileSync(officialPath,"utf8"));
-    for(const w of manual.windows) {
-      if (!values[w.id] || Date.parse(manual.fetchedAt)>Date.parse(values[w.id].observedAt))
-        values[w.id]={...w,observedAt:manual.fetchedAt,source:"paseo-manual"};
-    }
-  }
-  const ids=Object.keys(labels).filter(id=>{
-    const w=values[id];
-    return w && Number.isFinite(w.remainingPct) && Number.isFinite(Date.parse(w.observedAt)) &&
-      (!w.resetsAt || Date.parse(w.resetsAt)>Date.now());
-  });
-  if (!ids.length) return {status:"available",windows:[],details:[
-    {id:"empty",label:"暂无有效快照",value:"请刷新「反重力 · 官方查询」"}
-  ]};
-  const windows=ids.map(id=>{
-    const w=values[id], weekly=id.endsWith("weekly"), used=100-w.remainingPct;
-    return windowFromUsedPct({
-      id,label:labels[id],shortLabel:(id.startsWith("3p")?"Claude/GPT ":"")+(weekly?"wk":"5h"),
-      summary:id.startsWith("gemini-"),utilizationPct:used,tone:toneFromUsedPct(used),
-      durationSeconds:weekly?604800:18000,resetsAt:w.resetsAt
-    });
-  });
-  const details=ids.map(id=>({id,label:labels[id],value:
-    (values[id].source==="local-models"?"本机 ":"官方 ")+stamp(values[id].observedAt)}));
-  return {status:"available",observedAt:ids.map(id=>values[id].observedAt).sort()[0],windows,details};
-}
-
-export default function contribute(server:PluginServerContext) {
-  const profile=join(homedir(),".gemini","antigravity");
-  const settings=JSON.parse(readFileSync(join(process.env.PASEO_HOME || join(homedir(),".paseo"),"config.json"),"utf8").replace(/^\uFEFF/,""));
-  const agent=settings.agents?.providers?.agydesktop;
-  if (!agent || agent.enabled===false) return ()=>{};
-  const officialPath=join(profile,"quota-official.json");
-  const exe=agent.env?.AGY_APP_EXE || join(process.env.LOCALAPPDATA!,"agy","bin","agy.exe");
-  const common={
-    providers:["agydesktop"], icon:"icon.svg", input:z.object({}).strict(),
-    async discover(scope:UsageScope) {
-      if (scope.kind==="session" && scope.provider!=="agydesktop") return [];
-      return [{key:hashAccountKey(profile),input:{},provider:"agydesktop",harness:"反重力"}];
-    }
-  };
+export default function contribute(server:PluginServerContext){
+  const provider=read(join(dir,"config.json")).agents?.providers?.agydesktop;
+  if(!provider||provider.enabled===false)return ()=>{};
   server.registerUsageSource({
-    ...common,id:"agy-desktop-usage",label:"反重力",refresh:"automatic",cacheTtlMs:60000,
-    async fetch() { return localReport(profile,officialPath); }
-  });
-  server.registerUsageSource({
-    ...common,id:"agy-official-check",label:"反重力 · 官方查询",refresh:"manual",
-    async fetch() {
-      if (!isAbsolute(exe) || basename(exe).toLowerCase()!=="agy.exe") throw Error("未找到反重力 CLI");
-      let response;
-      try {
-        const {stdout}=await execCommand(exe,["usage","--json"],{
-          env:{...process.env,ANTIGRAVITY_HOME:profile},timeout:25000,maxBuffer:1024*1024
-        });
-        response=quota.parse(JSON.parse(stdout));
-      } catch {
-        throw new Error("未读取到反重力额度，请检查本机 agy 登录和连接。");
-      }
-      const windows=response.command.data.groups.flatMap(g=>g.buckets.flatMap(b=>{
-        if (b.disabled || b.remaining_fraction==null) return [];
-        return [{id:b.id,remainingPct:+(100*b.remaining_fraction).toFixed(2),
-          resetsAt:b.reset_time && Date.parse(b.reset_time)>0?b.reset_time:null}];
-      }));
-      if (!windows.length) return unavailable({kind:"no_quota",detail:"本机账号没有可显示的订阅额度。"});
-      const fetchedAt=new Date().toISOString();
-      const temp=officialPath+"."+process.pid+".tmp";
-      writeFileSync(temp,JSON.stringify({fetchedAt,windows}));
-      renameSync(temp,officialPath);
-      // Only the automatic card contributes meters to the sidebar.
-      return {status:"available",observedAt:fetchedAt,windows:[],
-        details:windows.map(w=>({id:w.id,label:labels[w.id]||w.id,value:"剩余 "+w.remainingPct+"%"}))};
-    }
+    id:"agy-desktop-usage",label:"反重力",icon:"icon.svg",providers:["agydesktop"],input:z.object({}).strict(),
+    refresh:"automatic",cacheTtlMs:30000,
+    async discover(scope){
+      if(scope.kind==="session"&&scope.provider!=="agydesktop")return [];
+      return [{key:hashAccountKey(join(homedir(),".gemini","antigravity")),input:{},provider:"agydesktop",harness:"反重力"}];
+    },
+    async fetch(){return report()}
   });
   return ()=>{};
 }

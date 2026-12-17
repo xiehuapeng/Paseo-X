@@ -42,7 +42,12 @@ function run() {
   const input = JSON.parse(fs.readFileSync(0,'utf8').trim());
   const official = path.join(root,'quota-official.json');
   const cached = fs.existsSync(official) ? JSON.parse(fs.readFileSync(official,'utf8')) : null;
-  const result = merge(prev,cached,input.readings,new Date().toISOString());
+  const accountFile = path.join(process.env.APPDATA,'Antigravity','app_storage.json');
+  const login = fs.existsSync(accountFile) && JSON.parse(fs.readFileSync(accountFile,'utf8').replace(/^\uFEFF/,''))['agy.onboarding.lastLoginUsername'];
+  const account = login && require('node:crypto').createHash('sha256').update('agy:'+login.trim().toLowerCase()).digest('hex');
+  const same = data => account && data?.account===account ? data : null;
+  const result = merge(same(prev),same(cached),input.readings,new Date().toISOString());
+  result.account=account||null;
   if (process.argv.includes('--check')) {
     console.log(JSON.stringify(result));
     return;
