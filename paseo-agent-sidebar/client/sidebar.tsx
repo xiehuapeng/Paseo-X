@@ -1,0 +1,299 @@
+import { useEffect, useMemo, useState } from "react";
+import { Pressable, Text, View } from "react-native";
+import { defineSettings, type PluginAgentSnapshot } from "@getpaseo/plugin";
+import {
+  useAgent, useAgents, useHosts, useProject, useProjects, useSettings, useRpc, useWorkspace, useWorkspaces,
+  type AgentRef, type PluginSidebarViewProps, type WorkspaceRef, type ProjectRef,
+} from "@getpaseo/plugin/client";
+import { FlatList, Icon, ProjectIcon, ProviderIcon, ScrollView } from "@getpaseo/plugin/client/ui";
+import { z } from "zod";
+import { assignmentGroup, buildTree, modes, nativeProjectGroup, type Mode, type TreeNode, type Scope } from "./grouping";
+import { CreateSession } from "./create";
+import { ManagePanel } from "./manage";
+import { casual, emptyProjectArchive, view, type Target } from "../shared/manage";
+
+const preferences = defineSettings({
+  id: "session-layout", version: 1, scope: "device",
+  schema: z.object({
+    mode: z.enum(["provider", "project", "host", "recent"]).default("provider"),
+    collapsed: z.array(z.string()).default([]),
+  }),
+});
+
+function useShelf(hosts:readonly {serverId:string;status:string}[], refresh:number) {
+  const request=useRpc(view);
+  const online=hosts.filter(h=>h.status==="online").map(h=>h.serverId).sort().join(",");
+  const [byHost,setByHost]=useState<Record<string,Scope[]>>({});
+  const [errors,setErrors]=useState<Record<string,boolean>>({});
+  useEffect(()=>{
+    let stopped=false;
+    async function read(hostId:string) {
+      try {
+        const {items}=await request({hostId});
+        if (stopped) return;
+        setByHost(old=>({...old,[hostId]:items}));
+        setErrors(old=>({...old,[hostId]:false}));
+      } catch {
+        if (!stopped) setErrors(old=>({...old,[hostId]:true}));
+      }
+    }
+    function update(){ for(const id of online.split(",").filter(Boolean)) void read(id); }
+    update();
+    const timer=setInterval(update,90000);
+    return ()=>{stopped=true;clearInterval(timer);};
+  },[online,refresh]);
+  const markers=useMemo(()=>Object.values(byHost).flat(),[byHost]);
+  const error=online.split(",").some(id=>errors[id]);
+  return {markers,error};
+}
+
+type Row = { node: TreeNode; depth: number };
+
+function visibleRows(tree: TreeNode[], closed: Set<string>) {
+  const rows: Row[] = [];
+  function visit(nodes: TreeNode[], depth: number) {
+    for (const node of nodes) {
+      rows.push({ node, depth });
+      if ("children" in node && !closed.has(node.key)) visit(node.children, depth + 1);
+    }
+  }
+  visit(tree, 0);
+  return rows;
+}
+
+function activityTime(value: string) {
+  const time = new Date(value);
+  const today = new Date();
+  if (time.toDateString() === today.toDateString()) {
+    return String(time.getHours()).padStart(2, "0") + ":" + String(time.getMinutes()).padStart(2, "0");
+  }
+  const year = time.getFullYear() === today.getFullYear() ? "" : time.getFullYear() + "/";
+  return year + (time.getMonth() + 1) + "/" + time.getDate();
+}
+
+function Session({ agent, theme, recent, linked }: {
+  linked?: boolean;
+  agent: AgentRef; theme: PluginSidebarViewProps["theme"]; recent: boolean;
+}) {
+  const item = useAgent(agent, a => ({
+    name: a.title?.trim() || (a.labels.nativeProject==="随便聊" ? "新会话" : "") || a.cwd.split(/[\\/]/).filter(Boolean).pop() || "未命名会话",
+    provider: a.provider, status: a.status, attention: a.attentionReason,
+    flagged: a.requiresAttention || (a.provider==="museai" && !!a.metadata.museUnread), when: a.lastActivityAt,
+    nativeSync: a.labels.nativeSync,
+  }));
+  if (!item) return null;
+  const c = theme.colors;
+  const dot = item.status === "error" ? [c.statusDanger,"运行出错"]
+    : item.attention === "permission" ? [c.statusWarning,"等待授权"]
+    : item.status === "running" || item.status === "initializing" ? [c.statusSuccess,"正在运行或初始化"]
+    : item.flagged ? [c.accent,"有待查看的更新"] : null;
+  const size = theme.fontSize?.sm ?? 12;
+  const sync = item.status === "running" || item.status === "initializing" ? null
+    : item.nativeSync === "matched" ? "✓"
+    : item.nativeSync === "busy" ? "占用中"
+    : item.nativeSync === "settling" || item.nativeSync === "pending" ? "待刷新"
+    : item.nativeSync === "review" ? "待核对" : null;
+  return <>
+    {recent && <ProviderIcon provider={item.provider} hostId={agent.hostId} size={14} color={c.foreground} />}
+    <Text numberOfLines={1} style={{ flex: 1, color: c.foreground, fontSize: size }}>{item.name}</Text>
+    {linked && <View accessible accessibilityLabel="已归入项目，仍使用原目录"><Icon name="Link2" size={13} color={c.foregroundMuted}/></View>}
+    {sync && <Text accessibilityLabel={sync === "✓" ? "最近核对的用户消息序列一致" : sync}
+      style={{ color: sync === "✓" ? c.statusSuccess : c.statusWarning, fontSize: size - 1 }}>{sync}</Text>}
+    {dot && <View accessible accessibilityLabel={dot[1]} style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: dot[0] }} />}
+    {recent && <Text style={{ color: c.foregroundMuted, fontSize: size - 1 }}>{activityTime(item.when)}</Text>}
+  </>;
+}
+
+function Workspace({ workspace, host, theme }: {
+  workspace: WorkspaceRef; host: string; theme: PluginSidebarViewProps["theme"];
+}) {
+  const name = useWorkspace(workspace, w => w.title || w.name);
+  return <>
+    <Icon name="Folder" size={14} color={theme.colors.foregroundMuted} />
+    <Text numberOfLines={1} style={{ flex: 1, color: theme.colors.foreground, fontSize: theme.fontSize?.sm ?? 12 }}>
+      {name}{host ? " · " + host : ""}
+    </Text>
+  </>;
+}
+
+const visibleAgent = (a: PluginAgentSnapshot) => !a.background;
+
+function ProjectChoice({project, theme, onPress}:{
+  project: ProjectRef; theme: PluginSidebarViewProps["theme"]; onPress():void;
+}) {
+  const path = useProject(project, p => p.rootPath);
+  return <Pressable onPress={onPress} accessibilityRole="button" style={{padding:10, borderRadius:6, backgroundColor:theme.colors.surface1}}>
+    <Text style={{color:theme.colors.foreground,fontSize:theme.fontSize?.sm ?? 12}}>{path}</Text>
+  </Pressable>;
+}
+
+export function SessionSidebar({ theme, layout, active, navigation }: PluginSidebarViewProps) {
+  const [createNode,setCreateNode] = useState<TreeNode|null>(null);
+  const [target,setTarget] = useState<Target|"archives"|null>(null);
+  const [choose,setChoose] = useState<{projects:ProjectRef[];provider?:string}>();
+  const [refresh,setRefresh]=useState(0);
+  const newChat=useRpc(casual);
+  const [pending,setPending]=useState<{hostId:string;id?:string}>();
+  const [failure,setFailure]=useState("");
+  const [created]=useAgents({where:a=>a.id===pending?.id && a.hostId===pending?.hostId});
+  useEffect(()=>{
+    if(!created) return;
+    setPending(undefined);
+    navigation.openAgent(created);
+  },[created,navigation]);
+  async function startChat(hostId:string,key:string) {
+    if(pending) return;
+    setFailure("");
+    setPending({hostId});
+    if(closed.has(key)) toggle(key);
+    try {
+      const {id}=await newChat({hostId});
+      setPending({hostId,id});
+    } catch(e) {
+      setPending(undefined);
+      setFailure(e instanceof Error ? e.message : "新建失败，请核对主机连接。");
+    }
+  }
+  const archive = useSettings(emptyProjectArchive);
+  const shortcuts = archive.status === "ready" ? archive.values.items : [];
+  const hosts = useHosts();
+  const {markers,error}=useShelf(hosts,refresh);
+  const projects = useProjects({ groupBy: p => ({ key: p.ref.key, title: p.displayName }) });
+  const workspaces = useWorkspaces({
+    where: w => !w.background && !w.archivingAt,
+    groupBy: w => ({ key: w.project?.key ?? w.hostId, title: w.projectDisplayName }),
+  });
+  const agents = useAgents({ where: visibleAgent, orderBy: ["lastActivityAt", "desc"] });
+  const byWorkspace = useAgents({ where: visibleAgent, groupBy: a => a.workspace.key });
+  const byProvider = useAgents({ where: visibleAgent, groupBy: a => a.provider });
+  const byNativeProject = useAgents({ where: visibleAgent, groupBy: nativeProjectGroup });
+  const byAssignment = useAgents({where:visibleAgent,groupBy:assignmentGroup});
+  const settings = useSettings(preferences);
+  const options = settings.status === "ready" ? settings.values : preferences.schema.parse({});
+  const { mode, collapsed } = options;
+  const tree = useMemo(() => buildTree({
+    markers, hosts, projects, workspaces, agents, byWorkspace, byProvider, byNativeProject, byAssignment,
+  }, mode), [markers,hosts, projects, workspaces, agents, byWorkspace, byProvider, byNativeProject, byAssignment, mode]);
+  const closed = new Set(collapsed);
+  const hidden = new Set(shortcuts.map(x => x.hostId+"/"+x.id));
+  const rows = visibleRows(tree, closed).filter(({node}) => node.kind !== "projectLink" ||
+    !hidden.has(node.project.hostId+"/"+node.project.id));
+  const c = theme.colors;
+  const size = theme.fontSize?.sm ?? 12;
+  const height = layout.compact ? 44 : 30;
+  const hit = layout.compact ? 40 : 25;
+  if (createNode) return <CreateSession {...{layout,theme,navigation}} node={createNode} markers={markers} onClose={()=>setCreateNode(null)} />;
+  if (target) return <ManagePanel {...{target,layout,theme}} onClose={()=>{setTarget(null);setRefresh(x=>x+1)}}
+    shortcuts={projects.flatMap(g=>g.items.filter(p=>hidden.has(p.hostId+"/"+p.id)).map(p=>({
+      hostId:p.hostId,id:p.id,name:g.title || p.id,
+    })))}
+    toggleShortcut={async (hostId,id,add)=>{
+      if (archive.status!=="ready") throw Error("项目设置尚未就绪");
+      const items=shortcuts.filter(s=>s.hostId!==hostId || s.id!==id);
+      if (add) items.push({hostId,id});
+      if (!await archive.save({items},archive.revision)) throw Error("设置已变化，请重新读取。");
+    }}/>
+  if (choose) return <ScrollView style={{flex:1,backgroundColor:c.surface0}} contentContainerStyle={{padding:10,gap:8}}>
+    <Pressable accessibilityRole="button" onPress={()=>setChoose(undefined)} style={{minHeight:height,flexDirection:"row",alignItems:"center",gap:6}}>
+      <Icon name="ArrowLeft" size={15} color={c.foreground}/>
+      <Text style={{fontSize:size,color:c.foreground}}>选择要管理的项目目录</Text>
+    </Pressable>
+    {choose.projects.map(p=><ProjectChoice key={p.key} project={p} theme={theme} onPress={()=>{setTarget({...p,provider:choose.provider});setChoose(undefined)}}/>)}
+  </ScrollView>;
+
+  function action(label:string, icon:string, onPress:()=>void) {
+    return <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={onPress}
+      style={({pressed})=>({alignItems:"center",justifyContent:"center",width:hit,minHeight:height,
+        borderRadius:6,backgroundColor:pressed?c.surface2:undefined})}>
+      <Icon name={icon} size={layout.compact ? 18 : 15} color={c.foregroundMuted}/>
+    </Pressable>;
+  }
+  function save(next: typeof options) {
+    if (settings.status === "ready") void settings.save(next, settings.revision);
+  }
+  function toggle(key: string) {
+    const next = new Set(closed);
+    if (next.has(key)) next.delete(key);
+    else next.add(key);
+    save({ mode, collapsed: Array.from(next) });
+  }
+
+  function render({ item: { node, depth } }: { item: Row }) {
+    const folder = "children" in node;
+    const expanded = !closed.has(node.key);
+    const selected = node.kind === "agent" ? active.agent?.key === node.key
+      : node.kind === "workspace" && active.workspace?.key === node.key;
+    const chatHost=node.kind==="project" && node.casual ? node.hostId : undefined;
+    const more = node.kind==="agent" ? ()=>setTarget(node.ref)
+      : node.kind==="project" && node.targets && (chatHost || node.targets.length>1) ? ()=>setChoose({projects:node.targets!,provider:node.provider})
+      : (node.kind==="project" || node.kind==="projectLink") && node.project ? ()=>setTarget({...node.project!,provider:node.provider}) : null;
+    return <View style={{flexDirection:"row", alignItems:"center", marginTop:folder && depth===0 ? 5:1,
+      backgroundColor:selected?c.surface2:c.surface0,borderRadius:6}}>
+    <Pressable
+      accessibilityRole="button"
+      accessibilityState={folder ? { expanded } : { selected }}
+      onLongPress={more ?? undefined}
+      onPress={() => {
+        if (node.kind === "agent") navigation.openAgent(node.ref);
+        else if (node.kind === "workspace") navigation.openWorkspace(node.ref);
+        else if (node.kind === "projectLink") navigation.openProject(node.project);
+        else toggle(node.key);
+      }}
+      style={({ pressed }) => ({
+        flexDirection: "row", alignItems: "center", gap: 6,
+        flex:1, minWidth:0, paddingLeft: 7 + depth * 10 + (folder ? 0 : depth ? 10 : 0), paddingRight: 4,
+        minHeight: height, borderRadius: 6,
+        backgroundColor: pressed || selected ? c.surface2 : c.surface0,
+      })}
+    >
+      {node.kind === "agent" ? <Session linked={node.linked} agent={node.ref} recent={mode === "recent"} theme={theme} />
+        : node.kind === "workspace" ? <Workspace workspace={node.ref} host={node.host} theme={theme} />
+        : <>
+          {folder && <Icon name={expanded ? "ChevronDown" : "ChevronRight"} size={12} color={c.foregroundMuted} />}
+          {node.kind === "provider" ? <ProviderIcon provider={node.id} hostId={node.hostId} size={15} color={c.foreground} />
+            : chatHost ? <Icon name="MessageSquare" size={15} color={c.foregroundMuted}/>
+            : node.project ? <ProjectIcon project={node.project} size={14} displayName={node.label} />
+            : <Icon name={node.kind === "host" ? "Monitor" : "Folder"} size={14} color={c.foregroundMuted} />}
+          <Text numberOfLines={1} style={{ flex: 1, color: c.foreground, fontSize: size, fontWeight: depth ? "500" : "600" }}>
+            {node.label}
+          </Text>
+          {(node.kind==="host" || node.kind==="provider" && mode!=="project") &&
+            <Text style={{ color: c.foregroundMuted, fontSize: size - 1 }}>{node.count}</Text>}
+        </>}
+    </Pressable>
+    {chatHost ? action("新建随便聊",pending?.hostId===chatHost?"Clock":"Plus",()=>startChat(chatHost,node.key))
+      : node.kind!=="agent" && node.kind!=="other" && action("新建会话","Plus",()=>setCreateNode(node))}
+    {more && action(node.kind==="agent"?"管理会话":"管理项目","Ellipsis",more)}
+    </View>;
+  }
+
+  return <View style={{ flex: 1, minHeight: 0, backgroundColor: c.surface0 }}>
+    <View accessibilityRole="tablist" style={{
+      flexDirection: "row", alignItems: "center", padding: 3, marginHorizontal: 8, marginVertical: 6,
+      borderRadius: 9, backgroundColor: c.surface1,
+    }}>
+      {(Object.keys(modes) as Mode[]).map(id => <Pressable
+        key={id} accessibilityRole="tab" accessibilityState={{ selected: mode === id }}
+        onPress={() => save({ mode: id, collapsed })}
+        style={({ pressed }) => ({
+          flex: id === "provider" ? 1.55 : 1, minHeight: height, alignItems: "center", justifyContent: "center",
+          borderRadius: 6, backgroundColor: mode === id || pressed ? c.surface2 : c.surface1,
+        })}
+      >
+        <Text numberOfLines={1} style={{
+          fontSize: size, fontWeight: mode === id ? "600" : "400", color: mode === id ? c.foreground : c.foregroundMuted,
+        }}>{modes[id]}</Text>
+      </Pressable>)}
+      {action("归档、隐藏与回收站","Archive",()=>setTarget("archives"))}
+    </View>
+    {!!failure && <Pressable onPress={()=>setFailure("")}><Text style={{fontSize:size,color:c.statusDanger,padding:8}}>{failure}</Text></Pressable>}
+    {error && <Pressable onPress={()=>setRefresh(x=>x+1)}><Text style={{fontSize:size,color:c.statusWarning,padding:8}}>部分主机管理状态未刷新，点击重试</Text></Pressable>}
+    <FlatList
+      key={mode} data={rows} keyExtractor={item => item.node.key} renderItem={render}
+      style={{ flex: 1 }} contentContainerStyle={{ paddingHorizontal: 6, paddingBottom: 16 }}
+      ListEmptyComponent={<Text style={{ textAlign: "center", marginTop: 24, color: c.foregroundMuted, fontSize: size }}>
+        暂无会话
+      </Text>}
+    />
+  </View>;
+}

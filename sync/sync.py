@@ -1,0 +1,459 @@
+"""Per-host history sync and one-time placement of Paseo-created threads."""
+import argparse
+import hashlib
+import json
+import msvcrt
+import os
+import re
+import shutil
+import sqlite3
+import subprocess
+import time
+from collections import Counter
+from contextlib import closing
+from pathlib import Path
+
+import agy_reader
+import agy_placement
+import codex_placement
+import codex_reader
+import dsh_reader
+
+HERE = Path(__file__).resolve().parent
+HOME = Path.home() / ".paseo"
+LOCAL = Path(os.environ["LOCALAPPDATA"])
+READERS = {"codex": codex_reader, "agydesktop": agy_reader, "dsh": dsh_reader}
+STABLE = 65
+INTERVAL = 60
+FLAGS = re.I
+PROBE = re.compile(
+    r"测试|探针|探测|连通性验证|冒烟|回放验证|适配器验证|验收专用|回归验证|占位会话|临时会话|子线程|"
+    r"(?<![a-z])(?:test(?:ing|s|er)?\d*|probe\d*|ping|pong|smoke(?:test)?|sandbox|e2e|"
+    r"health[-_ ]?check|dry[-_ ]?run|dummy|hello world|subagent|mock|fixture|benchmark|"
+    r"temp(?:orary)?[-_ ]?(?:thread|chat|session)|validation[-_ ]?only)(?![a-z])|"
+    r"(?:仅|只|请只|请仅)(?:需|要)?(?:回复|输出|回答)|(?:respond|reply|return|say)\s+(?:with\s+)?only\b", FLAGS)
+THIN = re.compile(r"(?:ok|hi|hello|hey|你好|您好|在吗|你是谁|你是什么模型|[0-9\s.?!！？，。]+)[?！。，! .]*", FLAGS)
+
+
+def reject_new(row, since):
+    if row["created"] < since:
+        return "history"
+    users = row["users"]
+    if not users or not row["title"].strip() or not row["project"].strip():
+        return "incomplete"
+    if PROBE.search("\n".join([row["title"], row["project"], Path(row["cwd"]).name, *users[:2]])):
+        return "test"
+    if len(users) == 1 and (THIN.fullmatch(users[0].strip()) or len(users[0].strip()) < 4):
+        return "incomplete"
+    return None
+
+
+def cli(*args):
+    # Never send a native title or path through cmd.exe / shell expansion.
+    programs = LOCAL / "Programs"
+    env = os.environ.copy()
+    bundle = programs / "Paseo" / "resources"
+    if (bundle / "app.asar").is_file():
+        cmd = [bundle.parent / "Paseo.exe", "--disable-warning=DEP0040",
+               bundle / "app.asar.unpacked/dist/daemon/node-entrypoint-runner.js", "node-script",
+               bundle / "app.asar/node_modules/@getpaseo/cli/dist/index.js"]
+        env.update(ELECTRON_RUN_AS_NODE="1", PASEO_NODE_ENV="production",
+                   PASEO_CLI=str(bundle / "bin/paseo.cmd"))
+    else:
+        cmd = [shutil.which("node"), "--disable-warning=DEP0040",
+               programs / "Paseo-CLI/node_modules/@getpaseo/cli/bin/paseo"]
+    result = subprocess.run([*cmd, *args, "--json"], capture_output=True, env=env, timeout=180,
+                            creationflags=subprocess.CREATE_NO_WINDOW)
+    if result.returncode:
+        raise RuntimeError("cli")
+    data = json.loads(result.stdout)
+    if isinstance(data, dict) and data.get("error"):
+        raise RuntimeError("cli")
+    return data
+
+
+def inventory():
+    by_provider = {k: {} for k in READERS}
+    excluded = set()
+    for path in (HOME / "agents").glob("**/*.json"):
+        agent = json.loads(path.read_text("utf-8-sig"))
+        provider = agent["provider"]
+        if provider not in by_provider:
+            continue
+        sid = (agent.get("persistence") or {}).get("sessionId")
+        if not sid:
+            continue
+        if any(agent.get(k) for k in ("archivedAt", "parentAgentId", "internal", "background")):
+            excluded.add((provider, sid))
+        elif sid in by_provider[provider]:
+            excluded.add((provider, sid))
+        else:
+            by_provider[provider][sid] = agent
+    return by_provider, excluded
+
+
+def conversation(agent_id, row=None):
+    prompts = row.get("codex_prompts") if row else None
+    with closing(sqlite3.connect((HOME / "paseo.db").as_uri()+"?mode=ro",uri=True,timeout=3)) as db:
+        users = []
+        records = db.execute("""
+            SELECT r.row FROM timeline_rows r
+            JOIN timeline_scopes s ON s.id=r.scope_id WHERE s.agent_id=?
+            AND s.subagent_id IS NULL AND r.retired_by IS NULL AND r.item_type='user_message'
+            ORDER BY r.seq_start
+        """,(agent_id,))
+        for (raw,) in records:
+            entry = json.loads(raw)
+            if prompts is not None and entry.get("rejected") is True:
+                continue
+            text = entry["item"].get("text") or ""
+            prompt = entry.get("providerPromptText")
+            if prompts is not None and prompt is not None and prompt != text:
+                i = len(users)
+                if i >= len(prompts) or not codex_reader.attachment_matches(prompts[i],entry,HOME):
+                    # An unverified attachment must not count as a matching prefix.
+                    users = None
+                    break
+                text = prompt
+            if text.strip():
+                users.append(text.strip())
+        pending = db.execute("SELECT 1 FROM agent_message_queue_items WHERE recipient_id=? LIMIT 1",
+                             (agent_id,)).fetchone()
+    return users, bool(pending)
+
+
+def compare(row, stored):
+    native = [x.strip() for x in row["users"] if x.strip()]
+    if native == stored:
+        return "matched"
+    if stored and len(native)>len(stored) and native[:len(stored)] == stored:
+        return "pending"
+    return "review"
+
+
+def stable(row, now):
+    return row["ready"] and row["updated"] <= now-STABLE
+
+
+def available(agent):
+    return bool(agent and agent["status"] in {"closed","idle"} and not agent.get("waitingOn")
+                and not agent.get("background") and not agent.get("archivedAt"))
+
+
+def live():
+    return {a["id"]:a for a in cli("ls","--global")}
+
+
+def label(agent,row,state,new=False):
+    project = row["project"]
+    if not project or re.search(r"[\r\n,]",project):
+        return False
+    args=[]
+    labels=agent.get("labels") or {}
+    for key,val in (("nativeProject",project),("nativeSync",state)):
+        if labels.get(key)!=val:
+            args.extend(["--label",key+"="+val])
+    if new and row["title"] and agent.get("title")!=row["title"]:
+        args.extend(["--name",row["title"][:180]])
+    if args:
+        cli("agent","update",agent["id"],*args)
+    return True
+
+
+def write_json(name, data):
+    tmp = HERE / (name+".tmp")
+    tmp.write_text(json.dumps(data,ensure_ascii=False,indent=2), encoding="utf8")
+    tmp.replace(HERE/name)
+
+
+def align_acp(agent, row, stored):
+    """Legacy ACP imports have no message IDs. Match a complete prefix before tagging."""
+    sid = row["id"]
+    dbfile = HOME / "paseo.db"
+    with closing(sqlite3.connect(dbfile.as_uri()+"?mode=rw",uri=True,timeout=3)) as db:
+        db.execute("BEGIN IMMEDIATE")
+        records = db.execute("""
+            SELECT r.scope_id,r.seq_start,r.row FROM timeline_rows r
+            JOIN timeline_scopes s ON s.id=r.scope_id
+            WHERE s.agent_id=? AND s.subagent_id IS NULL AND r.retired_by IS NULL
+              AND s.rewind IS NULL AND s.provider_switch IS NULL AND s.active_segment_start_seq=0
+              AND r.item_type='user_message' ORDER BY r.seq_start
+        """,(agent["id"],)).fetchall()
+        history=[json.loads(s[2]) for s in records]
+        if (not stored or [x["item"]["text"].strip() for x in history]!=stored
+                or compare(row,stored)!="pending"
+                or any(x["provider"]!=row["provider"] for x in history)):
+            return False
+        ids, edits = [], []
+        for i, (entry, (scope,seq,raw)) in enumerate(zip(history,records)):
+            item = entry["item"]
+            mid = entry.get("providerMessageId") or item.get("messageId") or f"native:{sid}:{i}"
+            ids.append(mid)
+            if not entry.get("providerMessageId") and (not item.get("messageId") or item.get("clientMessageId")):
+                # A submitted but unacknowledged row must not be promoted by a guessed match.
+                if item.get("clientMessageId"):
+                    return False
+                edits.append((mid,scope,seq,raw))
+        maps=HOME/"native-sync-ids"
+        maps.mkdir(exist_ok=True)
+        dest=maps/(hashlib.sha256(sid.encode()).hexdigest()+".json")
+        tmp=dest.with_suffix(".tmp")
+        tmp.write_text(json.dumps(ids),encoding="utf8")
+        tmp.replace(dest)
+        if edits:
+            backup=HERE.parent/"backups/sync-v1"/("metadata-"+agent["id"]+".json")
+            backup.parent.mkdir(parents=True,exist_ok=True)
+            if not backup.exists():
+                with backup.open("x",encoding="utf8") as out:
+                    json.dump([{"scope":scope,"seq":seq,"before":json.loads(raw)} for _,scope,seq,raw in edits],out)
+            for mid,scope,seq,raw in edits:
+                result=db.execute("""UPDATE timeline_rows SET row=json_set(row,'$.providerMessageId',?)
+                    WHERE scope_id=? AND seq_start=? AND row=? AND json_type(row,'$.providerMessageId') IS NULL""",
+                    (mid,scope,seq,raw))
+                if result.rowcount!=1:
+                    return False
+            db.commit()
+    return True
+
+
+def verify(agent_id, row):
+    for interval in (0,0.4,1,2):
+        time.sleep(interval)
+        if compare(row,conversation(agent_id,row)[0])=="matched":
+            return True
+    return False
+
+def codex_increment(agent,row,home=HOME):
+    installed = LOCAL/"Programs"
+    env=os.environ.copy()
+    if (installed/"Paseo/resources/app.asar").is_file():
+        program=installed/"Paseo/Paseo.exe"
+        modules=installed/"Paseo/resources/app.asar/node_modules"
+        env["ELECTRON_RUN_AS_NODE"]="1"
+    else:
+        program=shutil.which("node")
+        modules=installed/"Paseo-CLI/node_modules"
+    path,=(HOME/"agents").glob("**/"+agent["id"]+".json")
+    args=[program,"--no-warnings",HERE/"codex-history.cjs", modules/"@getpaseo/server",
+          path,agent["id"],row["id"],str(len(row["users"])),home]
+    p=subprocess.run(args,env=env,timeout=90,creationflags=subprocess.CREATE_NO_WINDOW,capture_output=True)
+    if p.returncode:
+        raise RuntimeError("codex-history")
+    return json.loads(p.stdout)["state"]
+
+
+def process(row,agent,cycle,config,apply):
+    sid,provider=row["id"],row["provider"]
+    origin = provider+":"+sid
+    new=not agent
+    now=time.time()
+    if new:
+        if origin in config["bound"]:
+            return "previously-bound"
+        skip=reject_new(row,config["since"])
+        if skip:
+            return skip
+        state="discover"
+    else:
+        past,queued=conversation(agent["id"],row)
+        state=compare(row,past)
+        if queued or not available(cycle.get(agent["id"])):
+            return "busy"
+    if not stable(row,now):
+        state="busy" if not row["ready"] else "settling"
+    if not apply:
+        return state
+    if state in {"pending","discover"}:
+        passive = provider=="codex" and agent and agent.get("lastStatus")=="closed"
+        retry_key=origin+(":history" if passive else "")
+        if config["retry"].get(retry_key,0)>now:
+            return "retry"
+        current=live()
+        jobs,excluded=inventory()
+        present=jobs[provider].get(sid)
+        if (provider,sid) in excluded or (present or {}).get("id")!=(agent or {}).get("id"):
+            return "changed"
+        updated=next((r for r in READERS[provider].scan(jobs[provider],config["since"])
+                      if r["id"]==sid),None)
+        if not updated or updated!=row or not stable(updated,time.time()):
+            return "changed"
+        if new:
+            if not Path(row["cwd"]).is_dir() or re.search(r"[\r\n,]",row["project"]):
+                return "review"
+            cli("agent","import",sid,"--provider",provider,"--cwd",row["cwd"],
+                "--label","nativeProject="+row["project"])
+            for delay in (0.15,0.5,1,2):
+                time.sleep(delay)
+                agent=inventory()[0][provider].get(sid)
+                if agent:
+                    break
+            if not agent:
+                return "retry"
+            config["bound"].append(origin)
+        else:
+            past,queued=conversation(agent["id"],row)
+            if queued or not available(current.get(agent["id"])) or compare(row,past)!="pending":
+                return "changed"
+            if provider in {"dsh","agydesktop"} and not align_acp(agent,row,past):
+                label(agent,row,"review")
+                return "review"
+            if passive:
+                if current[agent["id"]]["status"]!="closed":
+                    return "changed"
+                merged=codex_increment(agent,row)
+                if merged not in {"appended","unchanged"}:
+                    label(agent,row,"review")
+                    config["retry"][retry_key]=now+1800
+                    return "review"
+            else:
+                cli("agent","reload",agent["id"])
+        if verify(agent["id"],row):
+            state="imported" if new else "refreshed"
+            config["retry"].pop(origin,None)
+            config["retry"].pop(retry_key,None)
+        else:
+            state="review"
+            config["retry"][retry_key]=now+1800
+    if agent:
+        badge="matched" if state in {"imported","refreshed"} else state
+        if not label(agent,row,badge,new):
+            return "review"
+    return state
+
+
+def place_once(agent, row, config, apply):
+    sid = row["id"]
+    if sid in config.get("placements", {}):
+        return "handled"
+    kind, target = row["placement"]
+    if not target:
+        return "unmapped"
+    shelf = HOME / "sidebar-state-v2.json"
+    if shelf.exists() and any(item["kind"] == "agent" and item["id"] == agent["id"]
+                              for item in json.loads(shelf.read_text("utf8"))):
+        return "shelved"
+    stored, queued = conversation(agent["id"], row)
+    if queued or compare(row, stored) not in {"matched", "pending"}:
+        return "waiting"
+    if not apply:
+        return "wouldPlace"
+    outcome = codex_placement.place(sid, kind, target)
+    # Even if the user later removes the assignment, do not move this thread again.
+    config.setdefault("placements", {})[sid] = {kind: target, "result": outcome}
+    write_json("state.json", config)
+    return outcome
+
+
+def place_agy_once(agent, row, config, apply):
+    sid = row["id"]
+    # Hub may rebuild the SQLite index from an older CLI summary on startup.
+    # Only default-cli-project rows are candidates; keep any real project move.
+    previous = config.get("agyPlacements", {}).get(sid)
+    if previous and previous != row["agy_target"]:
+        return "changed"
+    if not apply:
+        return "wouldPlace"
+    current = live().get(agent["id"])
+    stored, queued = conversation(agent["id"], row)
+    if queued or not available(current) or compare(row, stored) != "matched":
+        return "waiting"
+    outcome = agy_placement.place(Path.home(), row, HERE / "backups" / "agy-placement" / sid)
+    if outcome == "placed":
+        config.setdefault("agyPlacements", {})[sid] = row["agy_target"]
+        write_json("state.json", config)
+    return outcome
+
+
+def cycle(config, apply):
+    jobs, excluded=inventory()
+    current=live()
+    result={"started":time.time(),"apply":apply,"counts":{},"items":{},"errors":{}}
+    if apply:
+        bound=set(config["bound"])
+        bound.update(p+":"+s for p in jobs for s in jobs[p])
+        bound.update(p+":"+s for p,s in excluded)
+        config["bound"]=sorted(bound)
+    for provider,reader in READERS.items():
+        counts=Counter()
+        known=jobs[provider]
+        try:
+            rows=reader.scan(known,config["since"])
+        except Exception as exc:
+            result["errors"][provider]=type(exc).__name__
+            continue
+        counts["notIndexed"]=len(set(known)-{r["id"] for r in rows})
+        for row in rows:
+            sid=row["id"]
+            key=provider+":"+sid
+            agent=known.get(sid)
+            if (provider,sid) in excluded:
+                counts["excluded"]+=1
+                continue
+            if row.get("placement"):
+                try:
+                    placement=place_once(agent,row,config,apply)
+                except Exception as exc:
+                    placement="error"
+                    result["errors"]["placement:"+sid]=type(exc).__name__
+                result.setdefault("placements",{})[sid]=placement
+            try:
+                state=process(row,agent,current,config,apply)
+            except Exception as exc:
+                state="error"
+                result["errors"][key]=type(exc).__name__
+                if apply:
+                    suffix=":history" if provider=="codex" and agent and agent.get("lastStatus")=="closed" else ""
+                    config["retry"][key+suffix]=time.time()+300
+            result["items"][key]=state
+            counts[state]+=1
+            if row.get("agy_target") and state == "matched":
+                try:
+                    placement = place_agy_once(agent, row, config, apply)
+                except Exception as exc:
+                    placement = "error"
+                    result["errors"]["placement:"+sid] = type(exc).__name__
+                result.setdefault("placements", {})[sid] = placement
+        result["counts"][provider]=dict(counts)
+    result["finished"]=time.time()
+    if apply:
+        for k in ["imported","refreshed"]:
+            config[k]=config.get(k,0)+sum(v.get(k,0) for v in result["counts"].values())
+        config["cycles"]=config.get("cycles",0)+1
+        write_json("state.json",config)
+        write_json("status.json",result)
+    return result
+
+
+def main():
+    parser=argparse.ArgumentParser()
+    parser.add_argument("--apply",action="store_true")
+    parser.add_argument("--watch",action="store_true")
+    parser.add_argument("--since",type=float)
+    args=parser.parse_args()
+    state=HERE/"state.json"
+    config=json.loads(state.read_text("utf8")) if state.exists() else {
+        "since":args.since or time.time(),"bound":[],"retry":{}}
+    if args.watch and not args.apply:
+        parser.error("--watch requires --apply")
+    if args.apply:
+        handle=(HERE/"worker.lock").open("a+b")
+        msvcrt.locking(handle.fileno(),msvcrt.LK_NBLCK,1)
+        if not state.exists():
+            write_json("state.json",config)
+    while True:
+        try:
+            report=cycle(config,args.apply)
+            if not args.watch:
+                print(json.dumps({"counts":report["counts"],"errors":report["errors"],
+                                  "placements":Counter(report.get("placements",{}).values()),
+                                  "seconds":round(report["finished"]-report["started"],2)}))
+                return
+        except Exception as exc:
+            if not args.watch:
+                raise
+            write_json("status.json",{"finished":time.time(),"errors":{"host":type(exc).__name__}})
+        time.sleep(INTERVAL)
+
+
+if __name__=="__main__":
+    main()

@@ -1,0 +1,129 @@
+"""Paseo-X Windows overlay for an existing configured host."""
+import argparse, json, os, shutil, sqlite3, subprocess, sys, time
+from contextlib import closing
+from pathlib import Path
+from snapshot import L,P,D,digest,verify,snapshot
+from host_profile import extract,render
+
+SRC=Path(__file__).resolve().parents[1]
+BASE="0.21.4"
+VERSION=BASE+"-x.1"
+ROOT=D/"Paseo-X"
+SIDE="paseo-agent-sidebar"
+QUOTA="agy-desktop-usage"
+TARGET=ROOT/"releases"/VERSION/SIDE
+STATE=ROOT/("rollback-"+VERSION+".json")
+PROGRAMS=L/"Programs"
+APP=PROGRAMS/"Paseo/Paseo.exe"
+if not APP.exists():APP=PROGRAMS/("Paseo-Desktop-"+BASE)/"Paseo.exe"
+sys.path.insert(0,str(SRC/"sync"))
+from sync import cli
+
+def read(f):return json.loads(f.read_text("utf-8-sig"))
+def need(ok,msg):
+    if not ok:raise RuntimeError(msg)
+def info():
+    st=cli("daemon","status")
+    plug={x["id"]:x for x in cli("plugin","ls")}
+    print("Paseo",st["daemonVersion"],"managed" if st["desktopManaged"] else "standalone",
+          [(k,plug[k]["status"]) for k in [SIDE,QUOTA]],flush=True)
+    need(st["daemonVersion"]==BASE and APP.is_file(),"Unvalidated core, check release compatibility")
+    need(read(P/"config.json")["pluginsEnabled"] and all(plug[k]["status"]=="running" for k in [SIDE,QUOTA]),"Plugin not running")
+    return Path(plug[SIDE]["path"])
+def assets():
+    for key,dest in [("sync",D/"sync"),("acp",D/"acp"),("codex",D/"codex"),("sampler",L/"AntigravityQuota"),(QUOTA,D/QUOTA)]:
+        for f in (SRC/key).iterdir():
+            if f.is_file() and f.suffix in (".js",".ts",".py",".ps1",".cjs",".vbs",".json"):
+                yield f,dest/f.name
+    muse=L/"Codex/MuseRepair/20261215-1800/app"
+    if "museai" in read(P/"config.json")["agents"]["providers"]:
+        for f in (SRC/"muse").rglob("*.py"):yield f,muse/f.relative_to(SRC/"muse")
+def compare():
+    mismatches=[str(f.relative_to(SRC)) for f,d in assets() if not d.is_file() or digest(d)!=digest(f)]
+    need(not mismatches,"Runtime differs, review before replacing: "+str(mismatches))
+    print("Verified",sum(1 for _ in assets()),"shared and optional files")
+def check():
+    old=info()
+    compare()
+    status=read(D/"sync/status.json")
+    age=int(time.time()-status["finished"])
+    print("Sync age",age,"s, errors",len(status["errors"]))
+    need(age<300 and not status["errors"],"Review sync status locally")
+    with closing(sqlite3.connect((P/"paseo.db").as_uri()+"?mode=ro",uri=True)) as db:
+        need({"row","scope_id","seq_start"} <= {r[1] for r in db.execute("PRAGMA table_info(timeline_rows)")},"Timeline schema changed")
+    if old==TARGET:
+        for name,h in read(STATE)["deployed"].items():
+            need(digest(TARGET/name)==h,"Modified sidebar: "+name)
+        print("Paseo-X",VERSION,"active")
+    else:print("Using previous sidebar")
+def test():
+    subprocess.run([sys.executable,"-B","-X","utf8","-m","unittest","discover"],cwd=SRC/"sync",check=True)
+    env=os.environ.copy()
+    exe=shutil.which("node")
+    if (PROGRAMS/"Paseo/resources/app.asar").exists():
+        exe=str(APP)
+        env["ELECTRON_RUN_AS_NODE"]="1"
+    for script in ("test_codex_replay.cjs","test_bound_replay.cjs"):
+        r=subprocess.run([exe,"--no-warnings",str(SRC/"sync"/script)],env=env,capture_output=True,timeout=90)
+        need(not r.returncode and b"replay OK" in r.stdout,"Replay failed: "+script+" "+r.stderr.decode("utf8","replace")[:300])
+        print(r.stdout.decode().strip())
+    side=SRC/SIDE
+    if (side/"node_modules/typescript").exists():
+        for cwd in [side,SRC/QUOTA]:
+            subprocess.run(["node",side/"node_modules/typescript/bin/tsc","--noEmit"],cwd=cwd,check=True)
+        subprocess.run(["node","--test","tests/*.test.mjs"],cwd=side,check=True)
+    else:print("SDK tests need npm ci in sidebar source (release builder only)")
+def select(path):
+    cli("plugin","install",str(path))
+    need(info()==path and Path(read(P/"config.json")["plugins"][SIDE]["path"])==path,"Plugin selection mismatch")
+def prior():
+    path=Path(read(STATE)["previous"])
+    need((path/"paseo-plugin.json").is_file(),"Previous plugin not found")
+    select(path)
+def install(backup):
+    old=info()
+    check()
+    if old==TARGET:return
+    need(backup and (L/"PaseoX-Recovery"/backup/"inventory.json").is_file(),"Run backup first")
+    m=read(L/"PaseoX-Recovery"/backup/"inventory.json")
+    need(m["host"]==os.environ["COMPUTERNAME"] and Path(m["sources"]["sidebar"])==old,"Use a backup from this host and current plugin")
+    profile=extract(old)
+    TARGET.mkdir(parents=True,exist_ok=True)
+    files={}
+    src=SRC/SIDE
+    for name in ("client","server","shared","tests",""):
+        for f in (src/name).glob("*"):
+            if not f.is_file() or f.suffix not in (".json",".ts",".tsx",".mjs"):continue
+            rel=f.relative_to(src).as_posix()
+            dest=TARGET/rel
+            dest.parent.mkdir(parents=True,exist_ok=True)
+            data=render(rel,f.read_bytes(),profile)
+            dest.write_bytes(data)
+            need(dest.read_bytes()==data,rel)
+            files[rel]=digest(dest)
+    if not (TARGET/"node_modules").exists():
+        shutil.copytree("\\\\?\\"+str(old/"node_modules"),"\\\\?\\"+str(TARGET/"node_modules"))
+    STATE.write_text(json.dumps({"previous":str(old),"backup":backup,"deployed":files},indent=2),"utf8")
+    try:
+        select(TARGET)
+        check()
+    except Exception:
+        if Path(read(P/"config.json")["plugins"][SIDE]["path"])==TARGET:prior()
+        raise
+def updates():
+    import urllib.request
+    with urllib.request.urlopen("https://api.github.com/repos/getpaseo/paseo/releases/latest",timeout=20) as r:
+        tag=json.load(r)["tag_name"]
+    print("Pinned",BASE,"latest",tag,"current" if tag=="v"+BASE else "review required; no deployment")
+if __name__=="__main__":
+    commands={"backup":snapshot,"check":check,"test":test,"rollback":prior,"updates":updates}
+    p=argparse.ArgumentParser()
+    p.add_argument("action",choices=[*commands,"install","open","verify"])
+    p.add_argument("--snapshot")
+    a=p.parse_args()
+    if a.action=="install":install(a.snapshot)
+    elif a.action=="open":
+        desktop=subprocess.check_output(["powershell.exe","-NoProfile","-Command","[Console]::OutputEncoding=[Text.Encoding]::UTF8;[Environment]::GetFolderPath('Desktop')"],encoding="utf-8-sig").strip()
+        os.startfile(str(Path(desktop)/"Paseo.lnk"))
+    elif a.action=="verify":verify(L/"PaseoX-Recovery"/a.snapshot)
+    else:commands[a.action]()

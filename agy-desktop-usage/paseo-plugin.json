@@ -1,0 +1,6 @@
+{
+  "id": "agy-desktop-usage",
+  "name": "反重力额度",
+  "description": "用量条读取本机采样。手动刷新官方查询卡时才调用 agy。",
+  "requirements": {"paseo": ">=0.21.4"}
+}

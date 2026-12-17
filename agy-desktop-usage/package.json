@@ -1,0 +1,1 @@
+{"name":"agy-desktop-usage","version":"1.0.0","private":true,"type":"module","scripts":{"typecheck":"node ../paseo-agent-sidebar/node_modules/typescript/bin/tsc --noEmit"}}

@@ -1,0 +1,6 @@
+{
+  "id": "paseo-agent-sidebar",
+  "name": "会话导航",
+  "description": "按 Agent、项目、主机或最近活动查看会话和工作区。",
+  "requirements": { "paseo": ">=0.21.4" }
+}
