@@ -1,0 +1,47 @@
+# Paseo-X
+
+Windows 双机增强版 0.21.4-x.1。继续用桌面上的 Paseo 或已配对的手机。每台电脑保有自己的会话、账号、项目、额度缓存和连接身份。
+
+## 日常维护
+
+在当前 Windows 用户的 PowerShell 中执行以下命令。两台机器相同。
+
+```powershell
+$kit = Join-Path $env:LOCALAPPDATA 'PaseoSetup\Paseo-X\kit'
+Set-Location $kit
+.\paseo-x.cmd check
+.\paseo-x.cmd open
+.\paseo-x.cmd updates
+.\paseo-x.cmd test
+```
+
+| 命令 | 作用 |
+|---|---|
+| check | 核查服务版本、插件状态、代码散列、时间线字段和同步周期。输出最近一次上游检查结果 |
+| open | 打开本机已有 Paseo.lnk。远程主机可由登录任务独立保持在线 |
+| updates | 读取官方最新发布版本，写入用户本机的 PaseoSetup/Paseo-X/update.json，绝不下载更新 |
+| test | 隔离验证同步、Codex 回放和交接。存在开发依赖时也做类型与侧栏测试 |
+| backup | 在本机 PaseoX-Recovery 下创建独立快照。可用 verify --snapshot 时间戳 校验 |
+| install --snapshot 时间戳 | 对已配置、匹配当前发行版的 Windows 主机迁移侧栏，保留本机变量 |
+| rollback | 重新注册上一个侧栏目录，需保留原目录。不会倒回或覆盖对话数据库 |
+
+计划任务 Paseo-X-UpdateCheck 每周一 11 点在登录用户下检查 GitHub，错过后有机会补跑。任务结果可在任务计划程序中查看。桌面端选择 Stable 和 Notify。新安装的系统需先建立本机配置与原生 Agent 登录，再恢复其本地部署。此版以现有两台主机为目标。入口和扩展目录一致，桌面托管后台与独立 CLI 两种方式均受支持。保留独立后台时，勿再启动第二个占用同一主目录、端口和身份的后台。
+
+## 代码和数据
+
+- core 是官方 [getpaseo/paseo](https://github.com/getpaseo/paseo) 的 Git 子模块，固定 v0.21.4 提交 f2d793000f006a75e9fa2e89eafc8559c0a63c34。遵守上游 LICENSE、NOTICE 和各第三方许可。本仓库不分发官方二进制文件。
+- paseo-agent-sidebar 与 agy-desktop-usage 分别提供会话导航和反重力额度。sampler 是本机采集程序。示例主机名、项目与 SSH 路由在部署时由 tools/host_profile.py 用本机原侧栏还原。
+- sync 包含原生会话检测、交接、项目归类及回放。acp 是原生 Agent 桥接，codex 包含 Windows 启动适配与离线测试。muse 仅在原有 Muse 主机启用，adapter 对应上游提交 824aa5fb0da9bc250c8f1a6d1bfd9775b2000f06 加本地补丁，保留原 MIT 许可。
+- 双机既有同步任务、ACP 启动命令、模型目录和采样配置保持原位。安装器先比对已部署文件，差异需审阅后发布。升级时不能把仓库根目录覆盖到运行目录。不要加入真实配置、模型列表、SSH 路由、日志、配对码、主机身份、原生数据库、收件箱和恢复目录。
+
+## 发布流程
+
+1. 使用 Git 子模块拉取指定官方提交。用 git -C core fetch origin tag v版本号 获取候选，单独开适配分支，比较 core 的协议、插件、CLI、数据库和客户端。保留前一版标签。
+2. 适配后同步更新 tools/manage.py 的版本、侧栏 SDK、插件 requirements 和测试。sync/codex-history.cjs 使用官方内部时间线接口，遇到未验版本会拒绝写入。只有在候选版本隔离环境通过两项回放测试后才能放行。
+3. 在构建机 paseo-agent-sidebar 内执行 npm ci --ignore-scripts。运行入口 test。使用配置好的 Muse 虚拟环境，在 muse/adapter 中把 PYTHONPATH 指向 src 后运行 python -m pytest tests/test_paseo.py tests/test_paseo_cloud.py。禁止向真实用户线程发送测试消息。
+4. 提交前审核 git diff --cached 和 git ls-files，排除真实设备绑定和凭据。使用 git archive --format=zip --output=../kit.zip HEAD 生成部署包。按 SHA-256 核对，解到用户本机的 PaseoSetup/Paseo-X/kit。按需执行 tools/register-update.ps1，已有任务不重复注册。
+5. 备份后先在一端部署，检查两端插件、服务身份和原生同步。再部署另一端。保留当前和上个版本的目录。新版本如修改了同步、桥接或后台二进制，需要独立审阅变更并在空闲时替换对应文件，本安装器不会盲写不同版本的运行文件。
+
+## 恢复
+
+优先回滚最近的代码改动。需恢复数据时，先在原主机运行 python -B tools/recover.py 时间戳，在受限备份目录下生成经哈希与数据库完整性检查的独立副本。保留最新快照，先停写入程序再核对同机同版本的 inventory.json 路径，按需恢复。运行依赖和二进制从原快照取回。pre-deploy 如存在，表示备份后、切换前的代码增量。禁止使用另一台主机的恢复数据，也不要将新数据库配给未经测试的旧程序。
