@@ -41,7 +41,7 @@ export function QuotaPanel({theme,close}:{theme:PluginSidebarViewProps["theme"];
           <Text style={{color:c.foreground,fontSize:size}}>{busy===id?"查询中…":"查官方"}</Text>
         </Pressable>
       </View>
-      {!rows.length&&<Text style={{fontSize:size,color:c.foregroundMuted}}>{busy?"读取中…":"没有有效快照"}</Text>}
+      {!rows.length&&<Text style={{fontSize:size,color:c.foregroundMuted}}>{busy?"读取中…":"待刷新"}</Text>}
       {rows.map((r:Reading)=>{
         const old=Date.now()-r.at>=1800000;
         return <View key={r.id} style={{gap:5}}>

@@ -185,6 +185,31 @@ class Handoff(unittest.TestCase):
             self.assertEqual(run.returncode,0,run.stderr[:350])
             self.assertEqual(json.loads(run.stdout),{"id":3,"result":{"sessionId":native,"called":method}})
 
+    def test_adjacent_agy_replay(self):
+        import hashlib
+        root=self.home
+        maps=root/"native-sync-ids"
+        maps.mkdir()
+        sha=lambda s:hashlib.sha256(s.encode()).hexdigest()
+        (maps/(sha("session")+".json")).write_text(json.dumps({
+            "ids":["one","two"],"ends":[sha("first"),sha("second"),sha("third")]}))
+        (root/"offline.cjs").write_text("""
+        const cp=require('node:child_process'),spawn=cp.spawn;
+        cp.spawn=()=>spawn(process.execPath,['chunks.cjs']);""")
+        (root/"chunks.cjs").write_text("""
+        require('node:readline').createInterface({input:process.stdin}).on('line',()=>{
+          for(const text of ['fi','rst','second','third'])
+            console.log(JSON.stringify({method:'session/update',params:{sessionId:'session',
+              update:{sessionUpdate:'user_message_chunk',content:{type:'text',text}}}}));
+          console.log(JSON.stringify({id:1,result:{}}));
+        });""")
+        bridge=Path(__file__).resolve().parents[1]/"acp"/"bridge.cjs"
+        req={"method":"session/load","id":1,"params":{"sessionId":"session"}}
+        out=subprocess.check_output(["node","-r","./offline.cjs",bridge,"agydesktop"],
+            cwd=root,env=dict(os.environ,PASEO_HOME=str(root)),input=json.dumps(req).encode()+b"\n",timeout=10)
+        ids=[json.loads(line)["params"]["update"]["messageId"] for line in out.splitlines()[:-1]]
+        self.assertEqual(ids,["one","one","two","native:session:2"])
+
     def test_unique_target(self):
         agent={"cwd":str(self.home),"previousSessions":[{"provider":"dsh","sessionId":"d"}]}
         route=codex_reader._paseo_route

@@ -6,7 +6,7 @@ import {execCommand,type PluginServerContext} from "@getpaseo/plugin/server";
 import {createHostClient} from "@getpaseo/client/node";
 import {z} from "zod";
 import {quotaView,exchange,reading,type Reading,type Service} from "../shared/quota";
-import {isAgy,merge,accepts,selectRows} from "./quota-merge";
+import {needsAgy,isAgy,merge,accepts,selectRows} from "./quota-merge";
 import {quotaPeer} from "./manage";
 
 const profile=join(homedir(),".gemini","antigravity");
@@ -59,14 +59,20 @@ const update=(k:Login,rows:Reading[],matched?:Match)=>{
   save(shared,{agy:k.agy,codex:k.codex,rows:all});
   return all;
 };
-async function exchangeNow(k:Login){
+let lastAttempt=0;
+function claimRefresh(){
+  if(Date.now()-lastAttempt<60000)return false;
+  lastAttempt=Date.now();
+  return true;
+}
+async function exchangeNow(k:Login,claim=false){
   const c=channel??=createHostClient(machine.endpoint,{clientType:"cli",clientId:randomUUID(),connectTimeoutMs:6000,reconnect:{enabled:false}});
   try{
     if(!c.getLastServerInfoMessage())await c.connect();
     if(c.getLastServerInfoMessage()?.serverId!==machine.peer)throw Error("主机不匹配");
-    const request=async(rows:Reading[])=>z.object({rows:z.array(reading).max(10),agy:z.boolean(),codex:z.boolean()})
-      .parse(await c.invokePluginRpc("paseo-agent-sidebar",exchange.name,{agy:k.agy,codex:k.codex,rows}));
-    const first=await request([]);
+    const request=async(rows:Reading[],reserve=false)=>z.object({rows:z.array(reading).max(10),granted:z.boolean().optional(),agy:z.boolean(),codex:z.boolean()})
+      .parse(await c.invokePluginRpc("paseo-agent-sidebar",exchange.name,{agy:k.agy,codex:k.codex,rows,claim:reserve}));
+    const first=await request([],claim);
     const outbound=selectRows(local(k),first);
     const result=outbound.length?await request(outbound):first;
     const live=identity();
@@ -74,6 +80,7 @@ async function exchangeNow(k:Login){
     match=result;
     update(k,selectRows(result.rows,result),result);
     onlineAt=Date.now();
+    return first.granted;
   }catch{
     channel=undefined;onlineAt=0;
     await c.close().catch(()=>{});
@@ -111,15 +118,24 @@ async function codex(k:Login,force:boolean){
   }finally{await c.close()}
 }
 let busy:Promise<void>|undefined;
-async function sync(action:"read"|"open"|"agy"|"codex"){
+async function sync(action:"read"|"wake"|"open"|"agy"|"codex"){
   const k=identity();
   const manual=action==="agy"||action==="codex";
   if(action!=="read")notice="";
   let extra:Reading[]=[];
-  const current=update(k,[]);
+  let current=update(k,[]);
+  if((action==="wake"||action==="open") && k.agy && needsAgy(current)){
+    // Paired hosts reserve one automatic query before either calls the provider.
+    const granted=machine.endpoint && host==="笔记本" ? await exchangeNow(k,true) : true;
+    current=update(k,[]);
+    if(granted!==false && needsAgy(current) && claimRefresh()){
+      try{await refreshAgy(k)}
+      catch{notice="反重力刷新失败，请点查官方重试"}
+    }
+  }
   const recent=current.some(r=>isAgy(r.id)===(action==="agy")&&r.source!=="本机采样"&&Date.now()-r.at<60000);
   try{
-    if(manual&&recent)notice="已复用一分钟内的查询";
+    if(manual&&recent&&(action!=="agy"||!needsAgy(current)))notice="已复用一分钟内的查询";
     else if(action==="agy")await refreshAgy(k);
     else if((action==="codex"||action==="open")&&k.codex)extra=await codex(k,action==="codex");
   }catch{notice=action==="agy"?"官方查询失败，保留有效快照":"Codex 暂无新读数，保留有效快照"}
@@ -128,7 +144,7 @@ async function sync(action:"read"|"open"|"agy"|"codex"){
   update(k,extra);
   if(host==="笔记本" && machine.endpoint)await exchangeNow(k);
 }
-function run(action:"read"|"open"|"agy"|"codex"){
+function run(action:"read"|"wake"|"open"|"agy"|"codex"){
   if(busy)return busy;
   busy=sync(action).finally(()=>{busy=undefined});
   return busy;
@@ -141,13 +157,14 @@ export function registerQuota(server:PluginServerContext){
     const agy=accepts(k.agy,input.agy),codex=accepts(k.codex,input.codex);
     const incoming=selectRows(input.rows.filter(r=>r.host==="笔记本"),{agy,codex});
     match={agy,codex};
-    update(k,incoming,match);
+    const merged=update(k,incoming,match);
+    const granted=input.claim && agy ? needsAgy(merged) && claimRefresh() : undefined;
     onlineAt=Date.now();
-    return {agy,codex,rows:selectRows(local(k),match)};
+    return {agy,codex,granted,rows:selectRows(local(k),match)};
   });
   server.handle(quotaView,async({action})=>{
     if(action!=="read"){
-      if(busy)await busy;
+      while(busy)await busy;
       await run(action);
     }
     const k=identity();

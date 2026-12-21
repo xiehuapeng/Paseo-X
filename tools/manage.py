@@ -7,7 +7,7 @@ from host_profile import extract,render
 
 SRC=Path(__file__).resolve().parents[1]
 BASE="0.21.4"
-VERSION=BASE+"-x.2"
+VERSION=BASE+"-x.3"
 ROOT=D/"Paseo-X"
 SIDE="paseo-agent-sidebar"
 QUOTA="agy-desktop-usage"
@@ -45,10 +45,14 @@ def compare():
     print("Verified",sum(1 for _ in assets()),"shared and optional files")
 def check():
     old=info()
-    compare()
+    if old==TARGET:
+        compare()
+    else:
+        for name,dest in runtime_files():
+            need(digest(dest)==read(STATE)["originals"][name],"Rollback runtime mismatch: "+name)
     status=read(D/"sync/status.json")
     age=int(time.time()-status["finished"])
-    print("Sync age",age,"s, errors",len(status["errors"]))
+    print("Sync age",age,"s, errors",len(status["errors"]), "Antigravity",status.get("counts",{}).get("agydesktop",{}))
     need(age<300 and not status["errors"],"Review sync status locally")
     with closing(sqlite3.connect((P/"paseo.db").as_uri()+"?mode=ro",uri=True)) as db:
         need({"row","scope_id","seq_start"} <= {r[1] for r in db.execute("PRAGMA table_info(timeline_rows)")},"Timeline schema changed")
@@ -59,7 +63,11 @@ def check():
         for name,h in read(STATE)["deployed"].items():
             need(digest(TARGET/name)==h,"Modified sidebar: "+name)
         print("Paseo-X",VERSION,"active")
-    else:print("Using previous sidebar")
+    else:
+        need(old==ROOT/"releases"/(BASE+"-x.2")/SIDE,"Unknown sidebar")
+        for name,h in read(ROOT/("rollback-"+BASE+"-x.2.json"))["deployed"].items():
+            need(digest(old/name)==h,"Modified x.2 sidebar: "+name)
+        print("Using previous x.2 sidebar")
 def test():
     subprocess.run([sys.executable,"-B","-X","utf8","-m","unittest","discover"],cwd=SRC/"sync",check=True)
     env=os.environ.copy()
@@ -87,43 +95,56 @@ def select(path):
     cli("plugin","install",str(path))
     need(info()==path and Path(read(P/"config.json")["plugins"][SIDE]["path"])==path,"Plugin selection mismatch")
 def put(f,data):
-    tmp=f.with_name(f.name+".x2-tmp")
+    tmp=f.with_name(f.name+".x3-tmp")
     tmp.write_bytes(data)
     tmp.replace(f)
+
+def runtime_files():
+    return [(name,D/name) for name in ("acp/bridge.cjs","sync/sync.py","sync/test_handoff.py")]
+
+def switch_runtime(src):
+    changed=[(src/name,dest) for name,dest in runtime_files() if digest(src/name)!=digest(dest)]
+    if not changed:return
+    def task(action):
+        subprocess.run(["powershell.exe","-NoProfile","-Command",
+            "$ErrorActionPreference='Stop'; "+action+"-ScheduledTask -TaskName Paseo-SessionSync"],check=True)
+    task("Stop")
+    try:
+        for f,dest in changed:put(dest,f.read_bytes())
+    finally:
+        task("Start")
 
 def prior():
     m=read(STATE)
     old=Path(m["previous"])
+    prev=ROOT/"previous-x2"
     need(old.is_dir(),"Prior sidebar unavailable")
-    for name,dest in quota_files():
-        src=ROOT/"previous-x1"/name
-        need(digest(src)==m["originals"][name],"Rollback file changed")
-        put(dest,src.read_bytes())
-    cli("plugin","reload",QUOTA)
+    for name,h in m["originals"].items():
+        need(digest(prev/name)==h,"Rollback file changed")
+    switch_runtime(prev)
     if read(P/"config.json")["plugins"].get(SIDE,{}).get("path")!=str(old):
         select(old)
-    print("x.1 plugin and sampler restored; keep user data")
-
-def quota_files():
-    return [("sampler/sample.cjs",L/"AntigravityQuota/sample.cjs"),
-            (QUOTA+"/index.server.ts",D/QUOTA/"index.server.ts"),
-            (QUOTA+"/paseo-plugin.json",D/QUOTA/"paseo-plugin.json")]
+    print("x.2 sidebar and runtime restored; user data retained")
 
 def install(backup):
     old=info()
     if old==TARGET:
         check()
         return
-    need(old==ROOT/"releases"/(BASE+"-x.1")/SIDE,"Expected x.1")
-    originals=read(ROOT/("rollback-"+BASE+"-x.1.json"))["deployed"]
+    need(old==ROOT/"releases"/(BASE+"-x.2")/SIDE,"Expected x.2")
+    originals=read(ROOT/("rollback-"+BASE+"-x.2.json"))["deployed"]
     need(all(digest(old/f)==h for f,h in originals.items()),"Existing sidebar changed")
     need(not (P/"plugin-settings"/SIDE).exists(),"Retain plugin settings")
     profile=extract(old)
-    prev=ROOT/"previous-x1"
+    prev=ROOT/"previous-x2"
     hashes={}
-    for name,dest in quota_files():
+    baseline=ROOT/"kit-x2" if (ROOT/"kit-x2").is_dir() else ROOT/"kit"
+    for f,dest in assets():
+        if f.relative_to(SRC).as_posix() not in dict(runtime_files()):
+            need(digest(f)==digest(dest),"Unexpected runtime change: "+f.name)
+    for name,dest in runtime_files():
         copy=prev/name
-        need(digest(dest)==digest(ROOT/"kit"/name),"x.1 runtime drift: "+name)
+        need(digest(dest)==digest(baseline/name),"x.2 runtime drift: "+name)
         copy.parent.mkdir(parents=True,exist_ok=True)
         shutil.copyfile(dest,copy)
         hashes[name]=digest(copy)
@@ -145,9 +166,8 @@ def install(backup):
         shutil.copytree("\\\\?\\"+str(old/"node_modules"),"\\\\?\\"+str(TARGET/"node_modules"))
     STATE.write_text(json.dumps({"previous":str(old),"originals":hashes,"deployed":files},indent=2),"utf8")
     try:
+        switch_runtime(SRC)
         select(TARGET)
-        for name,dest in quota_files():put(dest,(SRC/name).read_bytes())
-        cli("plugin","reload",QUOTA)
         check()
     except Exception:
         prior()

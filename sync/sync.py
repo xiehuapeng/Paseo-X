@@ -234,7 +234,11 @@ def align_acp(agent, row, stored):
         maps.mkdir(exist_ok=True)
         dest=maps/(hashlib.sha256(sid.encode()).hexdigest()+".json")
         tmp=dest.with_suffix(".tmp")
-        tmp.write_text(json.dumps(ids),encoding="utf8")
+        mapping = ids
+        if row["provider"] == "agydesktop":
+            # Distinguish adjacent user turns from chunks of a single prompt.
+            mapping = {"ids": ids, "ends": [hashlib.sha256(t.encode()).hexdigest() for t in row["users"]]}
+        tmp.write_text(json.dumps(mapping),encoding="utf8")
         tmp.replace(dest)
         if edits:
             backup=HERE.parent/"backups/sync-v1"/("metadata-"+agent["id"]+".json")
@@ -345,13 +349,17 @@ def process(row,agent,cycle,config,apply):
                     config["retry"][retry_key]=now+1800
                     return "review"
             else:
-                cli("agent","reload",agent["id"])
+                try:
+                    cli("agent","reload",agent["id"])
+                except (RuntimeError, subprocess.TimeoutExpired):
+                    label(agent,row,"retry")
+                    raise
         if verify(agent["id"],row):
             state="imported" if new else "refreshed"
             config["retry"].pop(origin,None)
             config["retry"].pop(retry_key,None)
         else:
-            state="review"
+            state="retry"
             config["retry"][retry_key]=now+1800
     if agent:
         badge="matched" if state in {"imported","refreshed"} else state

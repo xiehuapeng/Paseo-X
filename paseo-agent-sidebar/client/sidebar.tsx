@@ -9,6 +9,7 @@ import { FlatList, Icon, ProjectIcon, ProviderIcon, ScrollView } from "@getpaseo
 import { z } from "zod";
 import { assignmentGroup, buildTree, modes, nativeProjectGroup, providerGroup, type Mode, type TreeNode, type Scope } from "./grouping";
 import { CreateSession } from "./create";
+import { quotaView } from "../shared/quota";
 import { QuotaPanel } from "./quota";
 import { ManagePanel } from "./manage";
 import { casual, emptyProjectArchive, view, type Target } from "../shared/manage";
@@ -93,6 +94,7 @@ function Session({ agent, theme, recent, linked }: {
     : item.nativeSync === "matched" ? "✓"
     : item.nativeSync === "busy" ? "占用中"
     : item.nativeSync === "settling" || item.nativeSync === "pending" ? "待刷新"
+    : item.nativeSync === "retry" ? "同步失败，待重试"
     : item.nativeSync === "review" ? "待核对" : null;
   return <>
     {(recent || (item.origin && item.origin!==item.provider)) && <ProviderIcon provider={item.provider} hostId={agent.hostId} size={14} color={c.foreground} />}
@@ -135,6 +137,8 @@ export function SessionSidebar({ theme, layout, active, navigation }: PluginSide
   const [choose,setChoose] = useState<{projects:ProjectRef[];provider?:string}>();
   const [refresh,setRefresh]=useState(0);
   const newChat=useRpc(casual);
+  const wake=useRpc(quotaView);
+  useEffect(()=>{ void wake({action:"wake"}).catch(()=>{}); },[]);
   const [pending,setPending]=useState<{hostId:string;id?:string}>();
   const [failure,setFailure]=useState("");
   const [created]=useAgents({where:a=>a.id===pending?.id && a.hostId===pending?.hostId});

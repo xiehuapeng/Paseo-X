@@ -31,7 +31,8 @@ function startReplay(id, sessionId) {
   const ids = require('node:path').join(env.PASEO_HOME || require('node:path').join(require('node:os').homedir(),'.paseo'),
     'native-sync-ids', require('node:crypto').createHash('sha256').update(sessionId).digest('hex')+'.json');
   const fs = require('node:fs');
-  replay = {id,sessionId,ids:fs.existsSync(ids)?JSON.parse(fs.readFileSync(ids,'utf8')):[],index:-1,chunk:false};
+  const map=fs.existsSync(ids)?JSON.parse(fs.readFileSync(ids,'utf8')):[];
+  replay={id,sessionId,ids:map.ids??map,ends:map.ends,index:-1,chunk:false,text:''};
 }
 function replayId() {
   return replay.ids[replay.index] || 'native:'+replay.sessionId+':'+replay.index;
@@ -98,9 +99,14 @@ output.on('line',line=>{
       if(msg.method==='session/update' && msg.params?.sessionId===replay.sessionId) {
         const u=msg.params.update;
         const user=u.sessionUpdate==='user_message_chunk';
-        if(user&&!replay.chunk)replay.index++;
+        if(user&&!replay.chunk){replay.index++;replay.text='';}
         if(user&&!u.messageId)u.messageId=replayId();
         replay.chunk=user;
+        if(user && replay.ends && u.content.type==='text'){
+          replay.text+=u.content.text;
+          const digest=require('node:crypto').createHash('sha256').update(replay.text.trim()).digest('hex');
+          if(digest===replay.ends[replay.index])replay.chunk=false;
+        }
         return send(msg);
       }
       if(!msg.method&&msg.id===replay.id)replay=null;
