@@ -1,0 +1,8 @@
+{
+  "private": true,
+  "name": "paseo-x-runtime",
+  "version": "0.22.1",
+  "dependencies": {
+    "@getpaseo/client": "0.22.1"
+  }
+}

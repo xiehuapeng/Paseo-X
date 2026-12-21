@@ -21,7 +21,7 @@ import handoff
 import dsh_reader
 
 HERE = Path(__file__).resolve().parent
-HOME = Path.home() / ".paseo"
+HOME = Path(os.environ.get("PASEO_HOME", Path.home() / ".paseo"))
 LOCAL = Path(os.environ["LOCALAPPDATA"])
 READERS = {"codex": codex_reader, "agydesktop": agy_reader, "dsh": dsh_reader}
 STABLE = 65

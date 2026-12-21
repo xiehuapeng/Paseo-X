@@ -28,3 +28,4 @@ backups/
 .paseo/
 dist/
 build/
+!setup.cmd

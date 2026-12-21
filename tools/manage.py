@@ -100,6 +100,8 @@ if __name__=="__main__":
     p.add_argument("--snapshot")
     a=p.parse_args()
     if a.action in ("stage","install","rollback","when-idle"):
+        if a.action in ("stage","install","when-idle") and (SRC/"tools/portable.py").exists():
+            p.error("Use setup.cmd for the portable overlay. For 0.21.4 use the pinned 0.22.1-x.1 upgrade kit first.")
         import switch
         switch.run(a.action)
 
