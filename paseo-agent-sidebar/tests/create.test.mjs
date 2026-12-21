@@ -3,6 +3,8 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import ts from "typescript";
 import { projectLinks } from "../client/project-links.ts";
+import { projectLinks as fixtures } from "./links.mjs";
+projectLinks.push(...fixtures);
 
 // Load the pure selection functions without booting React Native or connecting to a daemon.
 const source = readFileSync(new URL("../client/create.tsx", import.meta.url), "utf8");

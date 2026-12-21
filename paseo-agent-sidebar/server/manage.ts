@@ -1,5 +1,6 @@
+import {hosts,localEndpoint} from "./hosts";
 import { createHash, randomUUID } from "node:crypto";
-import { homedir, hostname } from "node:os";
+import { homedir } from "node:os";
 import { mkdirSync } from "node:fs";
 import { join, relative } from "node:path";
 import { projectLinks } from "../shared/project-links";
@@ -12,22 +13,15 @@ type Client = ReturnType<typeof createHostClient>;
 type Input = RpcInput<typeof manage>;
 const changed = "内容已变化，请返回重新核对。";
 
-export function quotaPeer(){
-  const laptop=hostname()==="LAPTOP-EXAMPLE";
-  const peer=laptop?"host-example-1":"host-example-0";
-  const endpoint=remoteHost(peer);
-  return {label:laptop?"笔记本" as const:"台式机" as const,peer,endpoint:endpoint??""};
-}
-
 function remoteHost(hostId:string) {
-  if (hostname() === "LAPTOP-EXAMPLE" && hostId === "host-example-1") return "ssh://peer-0";
-  if (hostname() === "DESKTOP-EXAMPLE" && hostId === "host-example-0") return "ssh://peer-1";
+  const peer=hosts().peers.find(p=>p.id===hostId);
+  return peer && "ssh://"+peer.ssh;
 }
 
 // A remote action is executed by the target plugin. The machine owning the history owns the recycle bin.
 async function atHost<T>(hostId:string, fn:(c:Client)=>Promise<T>, remote?:{name:string; input:unknown}) {
   const endpoint=remote && remoteHost(hostId);
-  const c=createHostClient(endpoint || "127.0.0.1:6767", {
+  const c=createHostClient(endpoint || localEndpoint(), {
     clientType:"cli",clientId:randomUUID(),reconnect:{enabled:false},connectTimeoutMs:10000,
   });
   try {

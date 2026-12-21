@@ -1,3 +1,4 @@
+import {localEndpoint} from "./hosts";
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
@@ -82,7 +83,7 @@ export function registerInbox(server:PluginServerContext) {
   async function check() {
     if(running || !queue().length) return;
     running=true;
-    const client=createHostClient("127.0.0.1:6767",{clientType:"cli",clientId:randomUUID(),
+    const client=createHostClient(localEndpoint(),{clientType:"cli",clientId:randomUUID(),
       reconnect:{enabled:false},connectTimeoutMs:5000});
     try {
       await client.connect();

@@ -9,6 +9,8 @@ test("切换执行方保留原分组和实际提供方",()=>{
   assert.equal(providerGroup({provider:"codex",labels:{}}),"codex");
 });
 import { projectLinks } from "../client/project-links.ts";
+import { projectLinks as fixtures } from "./links.mjs";
+projectLinks.push(...fixtures);
 
 function ref(kind, hostId, id) {
   return { kind, hostId, id, key: [kind, hostId, id].join("/") };
@@ -112,7 +114,7 @@ test("按 Agent 的分组顺序固定，项目内和最近视图仍使用 SDK �
   }
 });
 
-test("同一 Agent 内固定笔记本、台式机和其余主机，重命名后保留两台机器的顺序", () => {
+test("同一 Agent 内沿用已注册主机顺序，重命名不改变顺序", () => {
   const labels = ["LAPTOP-EXAMPLE", "DESKTOP-EXAMPLE", "Alpha", "Beta"];
   for (const renamed of [false, true]) {
     const ids = renamed ? ["host-example-0", "host-example-1", "z", "a"] : ["l", "d", "z", "a"];

@@ -6,7 +6,7 @@ export type Service=z.infer<typeof provider>;
 export const reading=z.object({
   id:z.enum(["gemini-weekly","gemini-5h","3p-weekly","3p-5h","weekly","five_hour"]),
   pct:z.number().min(0).max(100), at:z.number().int().positive(), reset:z.number().int().positive().nullable(),
-  host:z.enum(["笔记本","台式机"]), source:z.enum(["本机采样","官方","Codex"]),
+  host:z.string().min(1).max(128), source:z.enum(["本机采样","官方","Codex"]),
 });
 export type Reading=z.infer<typeof reading>;
 export const action=z.enum(["read","wake","open","agy","codex"]);

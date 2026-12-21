@@ -7,13 +7,15 @@ import {createHostClient} from "@getpaseo/client/node";
 import {z} from "zod";
 import {quotaView,exchange,reading,type Reading,type Service} from "../shared/quota";
 import {needsAgy,isAgy,merge,accepts,selectRows} from "./quota-merge";
-import {quotaPeer} from "./manage";
+import {hosts,localEndpoint} from "./hosts";
 
 const profile=join(homedir(),".gemini","antigravity");
 const dir=join(process.env.PASEO_HOME || join(homedir(),".paseo"));
 const official=join(profile,"quota-official.json");
 const shared=join(dir,"quota-x2.json");
-const machine=quotaPeer();
+const profileHosts=hosts();
+const paired=profileHosts.peers.find(p=>p.share);
+const machine={label:profileHosts.label,peer:paired?.id,endpoint:paired?"ssh://"+paired.ssh:""};
 const host=machine.label;
 const file=(p:string)=>existsSync(p)?JSON.parse(readFileSync(p,"utf8").replace(/^\uFEFF/,"")):null;
 function save(path:string,body:unknown){
@@ -103,7 +105,7 @@ async function refreshAgy(k:Login){
   save(official,{account:k.agy,fetchedAt:new Date().toISOString(),windows});
 }
 async function codex(k:Login,force:boolean){
-  const c=createHostClient("127.0.0.1:6767",{clientType:"cli",clientId:randomUUID(),connectTimeoutMs:3500,reconnect:{enabled:false}});
+  const c=createHostClient(localEndpoint(),{clientType:"cli",clientId:randomUUID(),connectTimeoutMs:3500,reconnect:{enabled:false}});
   const id="codex:"+k.id;
   try{
     await c.connect();
@@ -152,7 +154,7 @@ function run(action:"read"|"wake"|"open"|"agy"|"codex"){
 export function registerQuota(server:PluginServerContext){
   const background=()=>void run("read").catch(()=>{onlineAt=0});
   server.handle(exchange,input=>{
-    if(host!=="台式机")throw Error("仅接收已配对笔记本的请求");
+    if(!paired||host!=="台式机")throw Error("仅接收已配对笔记本的请求");
     const k=identity();
     const agy=accepts(k.agy,input.agy),codex=accepts(k.codex,input.codex);
     const incoming=selectRows(input.rows.filter(r=>r.host==="笔记本"),{agy,codex});
@@ -169,7 +171,7 @@ export function registerQuota(server:PluginServerContext){
     }
     const k=identity();
     const message=match&&(!match.agy||!match.codex)?"未匹配的账号仅显示本机数据":"";
-    return {host,peer:Date.now()-onlineAt<90000,notice:notice||message,rows:merge([...local(k),...rowsFor(file(shared),k)],Date.now())};
+    return {host,peer:!machine.endpoint||Date.now()-onlineAt<90000,notice:notice||message,rows:merge([...local(k),...rowsFor(file(shared),k)],Date.now())};
   });
   const first=setTimeout(background,2000),timer=setInterval(background,30000);
   return ()=>{clearTimeout(first);clearInterval(timer);void channel?.close()};

@@ -60,15 +60,10 @@ export type TreeNode =
   | { kind: "workspace"; key: string; ref: WorkspaceRef; host: string };
 
 const providerOrder = new Map(["codex", "agydesktop", "dsh", "museai"].map((id, i) => [id, i]));
-const hostOrder = new Map([
-  ["host-example-0", 0], ["LAPTOP-EXAMPLE", 0],
-  ["host-example-1", 1], ["DESKTOP-EXAMPLE", 1],
-]);
-
-function compareBranches(a: TreeNode, b: TreeNode) {
+function compareBranches(hostOrder: Map<string,number>, a: TreeNode, b: TreeNode) {
   if (!("id" in a) || !("id" in b)) return 0;
   const rank = (node: Section) => node.kind === "host"
-    ? hostOrder.get(node.id) ?? hostOrder.get(node.label) ?? hostOrder.size
+    ? hostOrder.get(node.id) ?? hostOrder.size
     : providerOrder.get(node.id) ?? providerOrder.size;
   return rank(a) - rank(b) || a.label.localeCompare(b.label, "zh-CN") || a.id.localeCompare(b.id);
 }
@@ -83,6 +78,7 @@ function indexGroups<T extends { key: string }>(groups: readonly Bucket<T>[]) {
 
 export function buildTree(input: Input, mode: Mode): TreeNode[] {
   const markers = input.markers ?? [];
+  const compare = compareBranches.bind(null, new Map(input.hosts.map((h,i)=>[h.serverId,i])));
   const hosts = new Map(input.hosts.map(h => [h.serverId, h.label]));
   const projects = new Map(input.projects.map(g => [g.key, g]));
   const workspaceProject = new Map<string, Section>();
@@ -209,10 +205,10 @@ export function buildTree(input: Input, mode: Mode): TreeNode[] {
     });
   }
   if (mode === "provider") {
-    result.sort(compareBranches);
+    result.sort(compare);
     if (multipleHosts) {
       for (const group of result) {
-        if (group.kind === "provider") group.children.sort(compareBranches);
+        if (group.kind === "provider") group.children.sort(compare);
       }
     }
   }
