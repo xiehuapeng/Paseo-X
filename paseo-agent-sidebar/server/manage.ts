@@ -1,4 +1,4 @@
-import {hosts,localEndpoint} from "./hosts";
+import {hosts,localEndpoint,endpoint} from "./hosts";
 import { createHash, randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { mkdirSync } from "node:fs";
@@ -15,7 +15,7 @@ const changed = "内容已变化，请返回重新核对。";
 
 function remoteHost(hostId:string) {
   const peer=hosts().peers.find(p=>p.id===hostId);
-  return peer && "ssh://"+peer.ssh;
+  return peer && endpoint(peer);
 }
 
 // A remote action is executed by the target plugin. The machine owning the history owns the recycle bin.

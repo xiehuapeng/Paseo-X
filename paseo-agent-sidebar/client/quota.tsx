@@ -64,7 +64,7 @@ export function QuotaPanel({theme,close}:{theme:PluginSidebarViewProps["theme"];
       <Text style={{color:c.foreground,fontWeight:"600",fontSize:size+2}}>共享额度</Text>
     </Pressable>
     <ScrollView contentContainerStyle={{gap:10,padding:10}}>
-      {(!!error||!!data?.notice||data?.peer===false)&&<Text style={{color:c.statusWarning,fontSize:size}}>{error||data?.notice||"另一台主机未连接，显示可用快照"}</Text>}
+      {(!!error||!!data?.notice||data?.peer===false)&&<Text style={{color:c.statusWarning,fontSize:size}}>{error||data?.notice||"部分主机未连接，显示可用快照"}</Text>}
       {card("agy","反重力")}{card("codex","Codex")}
     </ScrollView>
   </View>;

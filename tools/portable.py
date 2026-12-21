@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import sys
 import shutil
 import subprocess
 import tempfile
@@ -17,7 +18,7 @@ import agy_provider
 
 SRC = Path(__file__).resolve().parents[1]
 BASE = "0.22.1"
-VERSION = BASE + "-x.3"
+VERSION = BASE + "-x.4"
 SIDE = "paseo-agent-sidebar"
 USAGE = "agy-desktop-usage"
 EXE_HASH = "797dc5f1d09357c85f00ffe22b1aff6360fa7f3ac55fc0873f8e873045326bc2"
@@ -86,19 +87,23 @@ def deploy(home, action, cli=None, antigravity=False):
     original = read(config, {"version":1})
     cfg = copy.deepcopy(original)
     history = read(state, [])
-    plugins = cfg.get("plugins",{})
+    plugins = cfg.setdefault("plugins",{})
     if history and any(plugins.get(k)!=v for k,v in history[-1]["after"].items()):
         raise ValueError("Plugin paths or settings changed externally. Review before replacing.")
     if history and history[-1].get("managedProvider"):
         if cfg.get("agents",{}).get("providers",{}).get("agydesktop") != history[-1]["managedProvider"]:
             raise ValueError("Antigravity command was edited externally")
         antigravity = True
+    if history and action=="install" and not cfg.get("pluginsEnabled"):
+        raise ValueError("Plugins were disabled after installation. Review settings first.")
     if action in ("rollback","uninstall"):
         if not history:
             raise ValueError("No active overlay")
         for _ in range(len(history) if action=="uninstall" else 1):
             last = history.pop()
             enabled = last["enabled"] if cfg.get("pluginsEnabled") is True else cfg.get("pluginsEnabled")
+            if any(name not in last["before"] for name in cfg.get("plugins",{})):
+                enabled=cfg.get("pluginsEnabled")
             patch(cfg,last["before"],enabled)
             if last.get("managedProvider"):
                 providers=cfg["agents"]["providers"]
@@ -123,6 +128,11 @@ def deploy(home, action, cli=None, antigravity=False):
                        cwd=dest,check=True,timeout=240)
         links = dest/SIDE/"shared/project-links.ts"
         links.write_text("export const projectLinks = "+json.dumps(data["projects"])+";\n","utf8")
+        (dest/"sync").mkdir()
+        for file in (SRC/"sync").iterdir():
+            if file.suffix in (".py",".cjs") and not file.name.startswith("test_"):
+                shutil.copy2(file,dest/"sync"/file.name)
+        (dest/"sync/python-path.txt").write_text(sys.executable,"utf8")
         extra = {}
         if antigravity:
             providers=cfg.setdefault("agents",{}).setdefault("providers",{})
@@ -132,12 +142,7 @@ def deploy(home, action, cli=None, antigravity=False):
             exe=Path(os.environ["LOCALAPPDATA"])/"agy/bin/agy.exe"
             if not exe.is_file() or not shutil.which("node"):
                 raise ValueError("Antigravity Desktop and Node are required")
-            for folder in ("acp","sync"):
-                for f in (SRC/folder).iterdir():
-                    if f.suffix in (".py",".cjs") and not f.name.startswith("test_"):
-                        (dest/folder).mkdir(exist_ok=True)
-                        shutil.copy2(f,dest/folder/f.name)
-            (dest/"sync/python-path.txt").write_text(os.sys.executable,"utf8")
+            shutil.copytree(SRC/"acp",dest/"acp",ignore=shutil.ignore_patterns("*.json","*.yml"))
             target=dest/agy_provider.NAME
             agy_provider.build(cli.parents[1],target)
             providers["agydesktop"]={"label":"反重力","command":[shutil.which("node")],"env":{}}
@@ -204,6 +209,9 @@ def main():
     p=argparse.ArgumentParser()
     p.add_argument("--home",type=Path,default=os.environ.get("PASEO_HOME",Path.home()/".paseo"))
     actions=p.add_subparsers(dest="action",required=True)
+    sync=actions.add_parser("sync")
+    sync.add_argument("--apply",action="store_true")
+    sync.add_argument("--watch",action="store_true")
     install=actions.add_parser("install")
     install.add_argument("--bootstrap",action="store_true")
     install.add_argument("--antigravity",action="store_true")
@@ -222,7 +230,23 @@ def main():
             cmd.add_argument("mode",choices=["on","off"])
     a=p.parse_args()
     home=a.home.resolve()
-    if a.action=="check":
+    if a.action=="sync":
+        desktop()
+        history=read(home/"paseo-x/install.json",[])
+        if not history:
+            raise ValueError("Install the overlay first")
+        if (Path(os.environ["LOCALAPPDATA"])/"PaseoSetup/sync/state.json").exists():
+            raise ValueError("Existing native sync detected. Keep the original worker.")
+        side=Path(history[-1]["after"][SIDE]["path"])
+        cfg=read(home/"config.json",{})
+        if not cfg.get("pluginsEnabled") or cfg.get("plugins",{}).get(SIDE)!=history[-1]["after"][SIDE]:
+            raise ValueError("Check the active overlay before syncing")
+        state=home/"paseo-x/native-sync"
+        state.mkdir(parents=True,exist_ok=True)
+        flags=(["--apply"] if a.apply else [])+(["--watch"] if a.watch else [])
+        subprocess.run([sys.executable,"-B","-X","utf8",side.parent/"sync/sync.py",*flags],
+                       env=dict(os.environ,PASEO_HOME=str(home),PASEO_X_SYNC_STATE=str(state)),check=True)
+    elif a.action=="check":
         cli=desktop()
         cfg=read(home/"config.json",{})
         print("Paseo",BASE,"CLI",cli,"overlay",VERSION)

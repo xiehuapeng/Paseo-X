@@ -1,0 +1,63 @@
+# Paseo-X Windows 部署指南
+
+[English](#english)
+
+本指南用于 0.22.1-x.4 候选版。x.2 和 x.3 是开发里程碑，直接使用 x.4 完整包即可。此包只管理扩展，不替换会话数据库。
+
+## 单机与升级
+
+1. 准备 Windows x64、Python 3.12、Node.js 24 或 26 和 npm。初次安装需要联网。在 PowerShell 中用 `python --version` 和 `npm.cmd --version` 检查环境。
+2. 对照发布包旁的 SHA-256 文件核验 ZIP，解压到本机。结束当前任务后退出桌面程序、停止所选后台和同步工作进程。安装器不会代为终止会话。
+3. 双击 `setup.cmd`。没有桌面版时会下载官方 0.22.1 x64 安装程序、核对固定 SHA-256 并运行。如果官方程序自动启动，请先退出，再运行 `.\setup.cmd install`。已有桌面版也可以直接运行该命令跳过自动下载。其他版本应先核对兼容性。
+4. 运行 `.\setup.cmd check` 检查注册，启动 Paseo 后用官方 `paseo plugin ls` 确认 `paseo-agent-sidebar` 和 `agy-desktop-usage` 处于 running 状态。首次使用需要在本机登录相应 Agent。
+
+已安装 x.1 的主机保留原有 Agent 命令、桥接、同步计划和反重力提供方。安装时根据本机名称和 server ID 匹配旧路由，迁移项目关联及共享偏好。无法判断归属时停止。不要用另一台机器的配置。原 0.21.4-x.3 部署请先使用[旧版升级包](https://github.com/xiehuapeng/Paseo-X/releases/tag/v0.22.1-x.1)及[原手册](operations.zh-CN.md)。新旧共享协议不同，混合版本期间使用本机读数。
+
+## 增加设备
+
+每台设备先独立安装。官方主机注册决定会话导航中的可见设备。已配对的设备无需重复注册。下面的 studio 是用户已验证的 SSH 别名。命令中的 REGISTRATION_ID 和 SERVER_ID 是不同标识，均从 `paseo host ls --json` 查看。
+
+```powershell
+paseo host add ssh://studio --label Studio
+paseo host ls --json
+paseo host update REGISTRATION_ID --label Workstation
+```
+
+普通浏览不需要新增路由。需要远程管理时，执行 `.\setup.cmd discover` 导入在线、已知 server ID、且地址为简单 SSH 别名的注册项。列表不全时手工添加。显式路由只用于受信任的个人设备，端点 ID 不匹配时不执行远程操作。重命名或删除时同步维护官方注册和本地路由。
+
+```powershell
+.\setup.cmd label Office
+.\setup.cmd list
+.\setup.cmd add SERVER_ID Studio studio
+.\setup.cmd rename SERVER_ID Workstation
+.\setup.cmd share SERVER_ID on
+```
+
+每一对要交换额度的设备都需在双方添加对端并开启共享。每 30 秒尝试拉取直连设备本地快照，不转发第三方数据。涉及账号摘要、主机标识、读数与时间，仅在可信的 Paseo 和 SSH 环境开启。反重力按上次登录名、Codex 按账号 ID 分别匹配。网络分区时各端可能分别刷新。断线保留未过期快照，重连后按时间合并。
+
+```powershell
+.\setup.cmd share SERVER_ID off
+.\setup.cmd remove SERVER_ID
+paseo host rm REGISTRATION_ID
+```
+
+## 可选能力
+
+- 使用反重力桌面版并已登录时，停止 Paseo 后运行 `.\setup.cmd install --antigravity`。从本机固定版本桌面包构建观察器。已有自定义 agydesktop 配置时保留原配置，使用普通 install。
+- `.\setup.cmd sync` 预览本地历史同步。`.\setup.cmd sync --apply` 会写入历史和归类，首次默认从当前时间起处理新增会话。`.\setup.cmd sync --apply --watch` 在前台每分钟执行，Ctrl+C 退出。原有同步工作进程继续使用原入口，避免重复写入。Codex 原生项目归类需要能找到 codex.exe。各 Agent 的原生客户端、登录和提供方需自行配置。
+- 对独立测试环境，把 `--home 目录` 放在子命令前面。不要在测试目录对真实账号运行写入同步。安装状态、路由和备份位于所选 Paseo 主目录的 paseo-x 下，不要提交这些文件。
+
+## 回滚与卸载
+
+停止对应的客户端、后台和同步进程。运行 `.\setup.cmd rollback` 撤回最近一次扩展安装，或 `.\setup.cmd uninstall` 恢复首次安装前的插件注册。两者保留本地文件、快照、会话数据库、主机注册及官方程序。插件路径发生外部变化时先核对配置。旧双机恢复后使用原同步计划。
+
+## English
+
+Use the x.4 candidate directly. The earlier x.2 and x.3 commits are development milestones. Use Windows x64, Python 3.12 and Node.js 24 or 26 with npm. Verify the archive checksum, extract it and close the selected desktop, daemon and sync workers.
+
+- Double-click `setup.cmd` to bootstrap the pinned official desktop if missing. The installer verifies its SHA-256 before running. Close the app if it starts automatically, then run `setup.cmd install`. With an existing 0.22.1 installation, use `setup.cmd install` directly. Check registration with `setup.cmd check` and verify running plugins with `paseo plugin ls` after restart.
+- The x.1 migration reads local routes and project links without replacing existing provider commands or scheduled sync. Upgrade both ends for the new usage protocol. Upgrade 0.21.4 through the original x.1 kit first.
+- Register hosts with `paseo host add ssh://studio --label Studio`. Use `paseo host ls --json` to distinguish registration IDs from server IDs. The sidebar follows the official host list. Run `setup.cmd discover` to import online SSH aliases for management, or `setup.cmd add SERVER_ID Studio studio`. Use `rename` and `remove` for routes and `paseo host update` and `paseo host rm` for registrations.
+- Enable `setup.cmd share SERVER_ID on` on both trusted peers. The 30-second pull exchanges account digests and matching local readings. No third-party forwarding. Disconnected groups can refresh separately. Use `off` to revoke.
+- With Antigravity Desktop installed, use `setup.cmd install --antigravity` for the optional provider. Keep existing custom providers. Configure native agents separately. Preview history with `setup.cmd sync`. Adding `--apply` writes to native project assignments and Paseo history. Add `--watch` to run every minute in the foreground. Keep the original worker on migrated hosts.
+- With the daemon stopped, use `setup.cmd rollback` for the last overlay or `setup.cmd uninstall` for the original registrations. Installed files, private settings, backups, the desktop and conversation database remain in place. Pass `--home PATH` before a subcommand to select an isolated home.

@@ -1,5 +1,5 @@
 {
   "id":"agy-desktop-usage","name":"反重力额度",
-  "description":"读取双机共享快照，官方查询位于会话导航的共享额度面板。",
+  "description":"读取本机和已配对主机的额度快照，官方查询位于会话导航的共享额度面板。",
   "requirements":{"paseo":">=0.22.1"}
 }

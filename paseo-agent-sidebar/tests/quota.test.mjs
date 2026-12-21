@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {needsAgy,merge,accepts,selectRows} from "../server/quota-merge.ts";
+import {needsAgy,merge,accepts,selectRows,coordinator} from "../server/quota-merge.ts";
 
 const now=Date.parse("2026-12-17T09:02:00Z");
 const old={id:"gemini-weekly",at:Date.parse("2026-12-17T08:38:25Z"),pct:37.7,reset:now+300000,host:"台式机",source:"官方"};
@@ -38,4 +38,9 @@ test("断网不改变原始时间，过期移除且旧值不能回流",()=>{
 test("本机新采样只更新命中的时间窗，忽略未来时间",()=>{
   const five={...fresh,id:"gemini-5h",source:"本机采样",pct:76.68};
   assert.deepEqual(merge([fresh,five,{...old,at:now+60000}],now),[fresh,five]);
+});
+test("自动查询由在线同账号主机中 ID 最小者协调",()=>{
+  assert.equal(coordinator("C",["B","A"]),"A");
+  assert.equal(coordinator("A",["C","B"]),"A");
+  assert.equal(coordinator("B",[]),"B");
 });

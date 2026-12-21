@@ -1,0 +1,56 @@
+name: Windows overlay
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v0.22.1-x.*']
+  pull_request:
+    paths: ['tools/**', 'paseo-agent-sidebar/**', 'agy-desktop-usage/**', 'sync/**', 'setup.cmd', '.github/workflows/windows.yml']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+        working-directory: paseo-agent-sidebar
+      - run: npm run typecheck
+        working-directory: paseo-agent-sidebar
+      - run: npm run typecheck
+        working-directory: agy-desktop-usage
+      - run: npm test
+        working-directory: paseo-agent-sidebar
+      - run: python -B -m unittest discover -s tools
+      - run: python -B tools/package.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-overlay
+          path: dist/Paseo-X-*
+          if-no-files-found: error
+  draft:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    permissions:
+      contents: write
+    runs-on: windows-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-overlay
+          path: dist
+      - name: Prepare draft for human validation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $files = @(Get-ChildItem dist -File)
+          $expected = "Paseo-X-$($env:GITHUB_REF_NAME.Substring(1))-windows-x64"
+          if ($files.Count -ne 2 -or ($files | Where-Object BaseName -ne $expected)) { throw 'Tag mismatch' }
+          gh release create $env:GITHUB_REF_NAME @($files.FullName) --repo $env:GITHUB_REPOSITORY --verify-tag --draft --generate-notes

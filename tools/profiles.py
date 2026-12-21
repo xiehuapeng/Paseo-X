@@ -50,5 +50,8 @@ def validate(data, home):
         if not peer["id"].strip() or peer["id"] in ids or len(peer["id"])>128:
             raise ValueError("Duplicate, empty or local host ID")
         ids.add(peer["id"])
-        if not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*",peer["ssh"]) or type(peer["share"]) is not bool:
-            raise ValueError("Expected an SSH alias and a sharing preference")
+        route = peer["ssh"]
+        loopback = re.fullmatch(r"127\.0\.0\.1:([1-9][0-9]{0,4})",route)
+        if not (re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*",route) or
+                (loopback and int(loopback[1])<=65535)) or type(peer["share"]) is not bool:
+            raise ValueError("Expected an SSH alias or loopback address and a sharing preference")

@@ -21,3 +21,6 @@ export function selectRows(rows:Reading[],match:{agy:boolean;codex:boolean}){
 }
 
 export function accepts(key:string,other:string) {return !!key && key===other}
+export function coordinator(self:string, matched:string[]){
+  return [self,...matched].sort()[0];
+}

@@ -20,7 +20,8 @@ import codex_reader
 import handoff
 import dsh_reader
 
-HERE = Path(__file__).resolve().parent
+CODE = Path(__file__).resolve().parent
+HERE = Path(os.environ.get("PASEO_X_SYNC_STATE", CODE))
 HOME = Path(os.environ.get("PASEO_HOME", Path.home() / ".paseo"))
 LOCAL = Path(os.environ["LOCALAPPDATA"])
 READERS = {"codex": codex_reader, "agydesktop": agy_reader, "dsh": dsh_reader}
@@ -278,7 +279,7 @@ def codex_increment(agent,row,home=HOME):
         program=shutil.which("node")
         modules=installed/"Paseo-CLI/node_modules"
     path,=(HOME/"agents").glob("**/"+agent["id"]+".json")
-    args=[program,"--no-warnings",HERE/"codex-history.cjs", modules/"@getpaseo/server",
+    args=[program,"--no-warnings",CODE/"codex-history.cjs", modules/"@getpaseo/server",
           path,agent["id"],row["id"],str(len(row["users"])),home]
     p=subprocess.run(args,env=env,timeout=90,creationflags=subprocess.CREATE_NO_WINDOW,capture_output=True)
     if p.returncode:

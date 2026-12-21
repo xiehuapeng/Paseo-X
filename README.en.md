@@ -2,7 +2,7 @@
 
 **One workspace. Multiple AI agents. Anywhere.**
 
-[简体中文](README.md) · [Releases](https://github.com/xiehuapeng/Paseo-X/releases) · [Operations guide in Chinese](docs/operations.zh-CN.md)
+[简体中文](README.md) · [Releases](https://github.com/xiehuapeng/Paseo-X/releases) · [Setup guide](docs/portable.md#english)
 
 Paseo-X extends [Paseo](https://github.com/getpaseo/paseo) with a shared view of your AI coding sessions. Find native conversations by project, hand work to another agent, or reconnect to the original host when you switch devices.
 
@@ -23,9 +23,13 @@ The demo renders the sidebar components in an isolated web preview with sample d
 
 Start a code review on your workstation, then open the Hosts view on your laptop to follow the same session on the workstation. Each host keeps its own accounts, working directories and native session database. Hosts exchange usage snapshots only for matching accounts.
 
-## Deployment scope
+## Install on Windows
 
-[Release 0.22.1-x.1](https://github.com/xiehuapeng/Paseo-X/releases/tag/v0.22.1-x.1) targets Paseo 0.22.1. **The upgrade kit requires two configured Windows hosts** with pairing, SSH connectivity and local agent sign-ins. The deployment scripts expect exactly two host mappings. There is no general installer for a single host or larger setups yet.
+**0.22.1-x.4 is a release candidate.** Start with one PC and add hosts as needed. Install Python 3.12 and Node.js 24 or 26 with npm. Close Paseo, stop the target daemon and double-click `setup.cmd` in the extracted folder. It adds the overlay to Paseo 0.22.1 or downloads and verifies the pinned Windows x64 installer if the desktop is missing.
+
+[Installation, hosts and rollback](docs/portable.md#english) · [Original paired release x.1](https://github.com/xiehuapeng/Paseo-X/releases/tag/v0.22.1-x.1)
+
+The default overlay adds the sidebar and usage plugins. Native history writes, the Antigravity integration and usage sharing each need separate setup. For paired upgrades, read the migration notes first and upgrade both ends before testing shared usage.
 
 To explore session grouping without signing in to an agent, run these tests in a separate checkout.
 
@@ -35,7 +39,7 @@ cd Paseo-X
 node --test paseo-agent-sidebar/tests/grouping.test.mjs
 ```
 
-Tested with Node.js 26. Run `git submodule update --init core` to inspect the pinned upstream source. Before upgrading an existing installation, review the [operations guide](docs/operations.zh-CN.md). Keep the checkout separate from your live installation.
+Tested with Node.js 26. Run `git submodule update --init core` to inspect the pinned upstream source. See the [legacy operations guide](docs/operations.zh-CN.md) for the original paired setup. Keep the checkout separate from your live installation.
 
 ## Explore the code
 

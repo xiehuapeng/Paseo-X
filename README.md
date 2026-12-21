@@ -2,7 +2,7 @@
 
 **一个工作空间，多个 AI Agent。随时接着做。**
 
-[English](README.en.md) · [版本记录](https://github.com/xiehuapeng/Paseo-X/releases) · [部署与恢复](docs/operations.zh-CN.md)
+[English](README.en.md) · [版本记录](https://github.com/xiehuapeng/Paseo-X/releases) · [部署与恢复](docs/portable.md)
 
 Paseo-X 基于 [Paseo](https://github.com/getpaseo/paseo)，把不同 AI Agent 的会话放进同一个工作空间。你可以按项目找回原生对话，把任务交给另一个 Agent，或在切换设备后回到原主机继续工作。
 
@@ -23,11 +23,15 @@ Paseo-X 基于 [Paseo](https://github.com/getpaseo/paseo)，把不同 AI Agent �
 
 假设你在工作站上启动了一次代码审查，之后换到笔记本。打开「主机」视图，选中工作站上的原会话，就能继续跟进。每台主机保留自己的账号、工作目录和原生会话库。只有账号匹配时，两端才交换额度快照。
 
-## 当前部署范围
+## Windows 安装
 
-[0.22.1-x.1](https://github.com/xiehuapeng/Paseo-X/releases/tag/v0.22.1-x.1) 基于 Paseo 0.22.1。**当前升级包面向已配置的两台 Windows 主机**，需要已有的主机绑定、SSH 连接和本机 Agent 登录。部署脚本要求两条主机映射，尚未提供单机或任意数量主机的通用安装流程。
+**0.22.1-x.4 候选版**支持单机起步，之后按需添加主机。先安装 Python 3.12 和 Node.js 24 或 26（含 npm），退出 Paseo 并停止目标后台，在解压目录双击 `setup.cmd`。已有官方 Paseo 0.22.1 时只安装扩展。未安装时，入口会在 Windows x64 下载并核验固定版本的官方安装程序。
 
-只想试试会话分组逻辑？在独立目录运行以下测试即可，无需登录 Agent。
+[安装、添加主机与回滚](docs/portable.md) · [原双机稳定版 x.1](https://github.com/xiehuapeng/Paseo-X/releases/tag/v0.22.1-x.1)
+
+默认安装会话导航与额度插件。原生历史写入、反重力适配和跨主机共享需分别启用。升级既有双机时请先看迁移说明，两端都升级后再验证共享。
+
+只想试试会话分组逻辑？在独立目录运行以下测试，无需登录 Agent。
 
 ```powershell
 git clone https://github.com/xiehuapeng/Paseo-X.git
@@ -35,7 +39,7 @@ cd Paseo-X
 node --test paseo-agent-sidebar/tests/grouping.test.mjs
 ```
 
-上面的测试已在 Node.js 26 验证。需要查看上游源码时运行 `git submodule update --init core`。升级已有环境前请阅读[维护手册](docs/operations.zh-CN.md)，不要把仓库直接覆盖到运行目录。
+上面的测试已在 Node.js 26 验证。需要查看上游源码时运行 `git submodule update --init core`。旧版双机升级另见[维护手册](docs/operations.zh-CN.md)，不要把仓库直接覆盖到运行目录。
 
 ## 继续探索
 

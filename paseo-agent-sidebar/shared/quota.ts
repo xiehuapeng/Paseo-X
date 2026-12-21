@@ -13,6 +13,7 @@ export const action=z.enum(["read","wake","open","agy","codex"]);
 const rows=z.array(reading).max(10);
 export const quotaView=defineRpc({name:"sidebar.quota.view",input:z.object({action}),
   output:z.object({rows,peer:z.boolean(),notice:z.string(),host:z.string()})});
-export const exchange=defineRpc({name:"sidebar.quota.exchange",
-  input:z.object({agy:z.string(),codex:z.string(),claim:z.boolean().optional(),rows}),
-  output:z.object({rows,agy:z.boolean(),codex:z.boolean(),granted:z.boolean().optional()})});
+export const reply=z.object({rows,agy:z.boolean(),codex:z.boolean(),granted:z.boolean().optional()});
+export const exchange=defineRpc({name:"sidebar.quota.pull",
+  input:z.object({sender:z.string().min(1),agy:z.string(),codex:z.string(),claim:z.boolean()}),
+  output:reply});

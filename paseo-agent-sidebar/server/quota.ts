@@ -5,18 +5,15 @@ import {existsSync,readFileSync,writeFileSync,renameSync} from "node:fs";
 import {execCommand,type PluginServerContext} from "@getpaseo/plugin/server";
 import {createHostClient} from "@getpaseo/client/node";
 import {z} from "zod";
-import {quotaView,exchange,reading,type Reading,type Service} from "../shared/quota";
-import {needsAgy,isAgy,merge,accepts,selectRows} from "./quota-merge";
-import {hosts,localEndpoint} from "./hosts";
+import {quotaView,exchange,reply,reading,type Reading,type Service} from "../shared/quota";
+import {needsAgy,isAgy,merge,accepts,selectRows,coordinator} from "./quota-merge";
+import {hosts,localEndpoint,selfId,endpoint,type Peer} from "./hosts";
 
 const profile=join(homedir(),".gemini","antigravity");
 const dir=join(process.env.PASEO_HOME || join(homedir(),".paseo"));
 const official=join(profile,"quota-official.json");
 const shared=join(dir,"quota-x2.json");
-const profileHosts=hosts();
-const paired=profileHosts.peers.find(p=>p.share);
-const machine={label:profileHosts.label,peer:paired?.id,endpoint:paired?"ssh://"+paired.ssh:""};
-const host=machine.label;
+const own=join(dir,"quota-local.json");
 const file=(p:string)=>existsSync(p)?JSON.parse(readFileSync(p,"utf8").replace(/^\uFEFF/,"")):null;
 function save(path:string,body:unknown){
   const tmp=path+"."+randomUUID()+".tmp";
@@ -34,6 +31,7 @@ type Login=ReturnType<typeof identity>;
 type Snapshot={agy:string;codex:string;rows:Reading[]};
 const rowsFor=(s:Snapshot|null,k:Login)=>s?.rows.filter(r=>isAgy(r.id)?accepts(k.agy,s.agy):accepts(k.codex,s.codex))??[];
 function local(k:Login){
+  const host=hosts().label;
   const a=file(official);
   const rows:Reading[]=[];
   if(accepts(k.agy,a?.account)){
@@ -48,45 +46,46 @@ function local(k:Login){
       if(item.success)rows.push(item.data);
     }
   }
-  return merge([...rows,...rowsFor(file(shared),k).filter(r=>r.host===host)],Date.now());
+  const saved=file(own);
+  const cached=saved?rowsFor(saved,k):rowsFor(file(shared),k).filter(r=>r.host===host);
+  return merge([...rows,...cached.map(r=>({...r,host}))],Date.now());
 }
-type Match={agy:boolean;codex:boolean};
-let channel:ReturnType<typeof createHostClient>|undefined;
-let onlineAt=0;
+
+type LoginKey=Pick<Login,"agy"|"codex">;
+const unchanged=(a:LoginKey,b:LoginKey)=>a.agy===b.agy && a.codex===b.codex;
+const snapshots=new Map<string,Snapshot>();
 let notice="";
-let match:Match|undefined;
-const update=(k:Login,rows:Reading[],matched?:Match)=>{
-  const stored=rowsFor(file(shared),k).filter(r=>r.host===host||!matched||(isAgy(r.id)?matched.agy:matched.codex));
-  const all=merge([...stored,...local(k),...rows],Date.now());
-  save(shared,{agy:k.agy,codex:k.codex,rows:all});
-  return all;
-};
+let offline=0;
 let lastAttempt=0;
-function claimRefresh(){
-  if(Date.now()-lastAttempt<60000)return false;
+let lastAccount="";
+function claimRefresh(account:string){
+  if(lastAccount===account && Date.now()-lastAttempt<60000)return false;
   lastAttempt=Date.now();
+  lastAccount=account;
   return true;
 }
-async function exchangeNow(k:Login,claim=false){
-  const c=channel??=createHostClient(machine.endpoint,{clientType:"cli",clientId:randomUUID(),connectTimeoutMs:6000,reconnect:{enabled:false}});
+
+// Only pull local readings. A peer can never push into another host's cache or relay a third host.
+async function pull(peer:Peer,k:Login,claim=false){
+  const c=createHostClient(endpoint(peer),{clientType:"cli",clientId:randomUUID(),connectTimeoutMs:6000,reconnect:{enabled:false}});
   try{
-    if(!c.getLastServerInfoMessage())await c.connect();
-    if(c.getLastServerInfoMessage()?.serverId!==machine.peer)throw Error("主机不匹配");
-    const request=async(rows:Reading[],reserve=false)=>z.object({rows:z.array(reading).max(10),granted:z.boolean().optional(),agy:z.boolean(),codex:z.boolean()})
-      .parse(await c.invokePluginRpc("paseo-agent-sidebar",exchange.name,{agy:k.agy,codex:k.codex,rows,claim:reserve}));
-    const first=await request([],claim);
-    const outbound=selectRows(local(k),first);
-    const result=outbound.length?await request(outbound):first;
-    const live=identity();
-    if(live.agy!==k.agy || live.codex!==k.codex)return;
-    match=result;
-    update(k,selectRows(result.rows,result),result);
-    onlineAt=Date.now();
-    return first.granted;
+    await c.connect();
+    if(c.getLastServerInfoMessage()?.serverId!==peer.id)throw Error("主机不匹配");
+    const input={sender:selfId(),agy:k.agy,codex:k.codex,claim};
+    const result=reply.parse(await c.invokePluginRpc("paseo-agent-sidebar",exchange.name,input));
+    const rows=selectRows(result.rows,result).map(r=>({...r,host:peer.label}));
+    snapshots.set(peer.id,{agy:k.agy,codex:k.codex,rows});
+    return result;
   }catch{
-    channel=undefined;onlineAt=0;
-    await c.close().catch(()=>{});
-  }
+    return undefined;
+  }finally{await c.close().catch(()=>{});}
+}
+
+function combined(k:Login){
+  const peers=hosts().peers.filter(p=>p.share);
+  for(const id of snapshots.keys())if(!peers.some(p=>p.id===id))snapshots.delete(id);
+  const remote=peers.flatMap(p=>rowsFor(snapshots.get(p.id)??null,k).map(r=>({...r,host:p.label})));
+  return merge([...local(k),...remote],Date.now());
 }
 const quota=z.object({status:z.literal("SUCCESS"),command:z.object({name:z.literal("usage"),data:z.object({
   groups:z.array(z.object({buckets:z.array(z.object({id:z.string(),
@@ -104,11 +103,12 @@ async function refreshAgy(k:Login){
   if(!windows.length||identity().agy!==k.agy)throw Error("登录已变更");
   save(official,{account:k.agy,fetchedAt:new Date().toISOString(),windows});
 }
-async function codex(k:Login,force:boolean){
+async function codex(k:Login,force:boolean){ const host=hosts().label;
   const c=createHostClient(localEndpoint(),{clientType:"cli",clientId:randomUUID(),connectTimeoutMs:3500,reconnect:{enabled:false}});
   const id="codex:"+k.id;
   try{
     await c.connect();
+    if(c.getLastServerInfoMessage()?.serverId!==selfId())throw Error("本地主机不匹配");
     const {reports}=await c.listUsageReports({reportIds:[id],forceRefresh:force});
     const entry=reports.find(x=>x.id===id && x.sourceId==="codex");
     if(!entry||entry.report.status!=="available"||identity().codex!==k.codex)throw Error("Codex 无有效记录");
@@ -125,12 +125,16 @@ async function sync(action:"read"|"wake"|"open"|"agy"|"codex"){
   const manual=action==="agy"||action==="codex";
   if(action!=="read")notice="";
   let extra:Reading[]=[];
-  let current=update(k,[]);
+  const peers=hosts().peers.filter(p=>p.share);
+  const results=await Promise.all(peers.map(p=>pull(p,k)));
+  if(!unchanged(k,identity()))return;
+  offline=results.filter(r=>!r).length;
+  const current=combined(k);
   if((action==="wake"||action==="open") && k.agy && needsAgy(current)){
-    // Paired hosts reserve one automatic query before either calls the provider.
-    const granted=machine.endpoint && host==="笔记本" ? await exchangeNow(k,true) : true;
-    current=update(k,[]);
-    if(granted!==false && needsAgy(current) && claimRefresh()){
+    const elected=coordinator(selfId(),peers.filter((_,i)=>results[i]?.agy).map(p=>p.id));
+    const leader=peers.find(p=>p.id===elected);
+    const grant=leader?await pull(leader,k,true):undefined;
+    if(grant?.granted!==false && unchanged(k,identity()) && needsAgy(combined(k)) && claimRefresh(k.agy)){
       try{await refreshAgy(k)}
       catch{notice="反重力刷新失败，请点查官方重试"}
     }
@@ -143,8 +147,8 @@ async function sync(action:"read"|"wake"|"open"|"agy"|"codex"){
   }catch{notice=action==="agy"?"官方查询失败，保留有效快照":"Codex 暂无新读数，保留有效快照"}
   const live=identity();
   if(k.agy!==live.agy||k.codex!==live.codex)throw Error("登录已变更，请重新打开");
-  update(k,extra);
-  if(host==="笔记本" && machine.endpoint)await exchangeNow(k);
+  save(own,{agy:k.agy,codex:k.codex,rows:merge([...local(k),...extra],Date.now())});
+  save(shared,{agy:k.agy,codex:k.codex,rows:combined(k)});
 }
 function run(action:"read"|"wake"|"open"|"agy"|"codex"){
   if(busy)return busy;
@@ -152,17 +156,13 @@ function run(action:"read"|"wake"|"open"|"agy"|"codex"){
   return busy;
 }
 export function registerQuota(server:PluginServerContext){
-  const background=()=>void run("read").catch(()=>{onlineAt=0});
+  const background=()=>void run("read").catch(()=>{notice="额度同步失败，稍后重试"});
   server.handle(exchange,input=>{
-    if(!paired||host!=="台式机")throw Error("仅接收已配对笔记本的请求");
+    if(!hosts().peers.some(p=>p.share && p.id===input.sender))throw Error("未启用对端共享");
     const k=identity();
-    const agy=accepts(k.agy,input.agy),codex=accepts(k.codex,input.codex);
-    const incoming=selectRows(input.rows.filter(r=>r.host==="笔记本"),{agy,codex});
-    match={agy,codex};
-    const merged=update(k,incoming,match);
-    const granted=input.claim && agy ? needsAgy(merged) && claimRefresh() : undefined;
-    onlineAt=Date.now();
-    return {agy,codex,granted,rows:selectRows(local(k),match)};
+    const match={agy:accepts(k.agy,input.agy),codex:accepts(k.codex,input.codex)};
+    const granted=input.claim && match.agy ? needsAgy(combined(k)) && claimRefresh(k.agy) : undefined;
+    return {...match,granted,rows:selectRows(local(k),match)};
   });
   server.handle(quotaView,async({action})=>{
     if(action!=="read"){
@@ -170,9 +170,9 @@ export function registerQuota(server:PluginServerContext){
       await run(action);
     }
     const k=identity();
-    const message=match&&(!match.agy||!match.codex)?"未匹配的账号仅显示本机数据":"";
-    return {host,peer:!machine.endpoint||Date.now()-onlineAt<90000,notice:notice||message,rows:merge([...local(k),...rowsFor(file(shared),k)],Date.now())};
+    const message=offline?"部分主机未连接，显示可用快照":"";
+    return {host:hosts().label,peer:!offline,notice:notice||message,rows:combined(k)};
   });
   const first=setTimeout(background,2000),timer=setInterval(background,30000);
-  return ()=>{clearTimeout(first);clearInterval(timer);void channel?.close()};
+  return ()=>{clearTimeout(first);clearInterval(timer);snapshots.clear()};
 }

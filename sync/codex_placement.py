@@ -3,6 +3,7 @@ import json
 import os
 import re
 import subprocess
+import shutil
 import threading
 from contextlib import contextmanager
 from pathlib import Path
@@ -10,6 +11,11 @@ from pathlib import Path
 
 def _executable():
     entry = Path(os.environ["LOCALAPPDATA"]) / "PaseoSetup/codex/codex.cmd"
+    if not entry.exists() and os.environ.get("PASEO_X_SYNC_STATE"):
+        exe = shutil.which("codex.exe")
+        if not exe:
+            raise RuntimeError("Install codex.exe on PATH for native project placement")
+        return Path(exe)
     match = re.search(r'"%~dp0launch\.cjs" "([^"]+\.exe)" %\*', entry.read_text("ascii"))
     if not match:
         raise RuntimeError("codexLauncher")
