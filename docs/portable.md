@@ -61,3 +61,16 @@ Use the x.4 candidate directly. The earlier x.2 and x.3 commits are development 
 - Enable `setup.cmd share SERVER_ID on` on both trusted peers. The 30-second pull exchanges account digests and matching local readings. No third-party forwarding. Disconnected groups can refresh separately. Use `off` to revoke.
 - With Antigravity Desktop installed, use `setup.cmd install --antigravity` for the optional provider. Keep existing custom providers. Configure native agents separately. Preview history with `setup.cmd sync`. Adding `--apply` writes to native project assignments and Paseo history. Add `--watch` to run every minute in the foreground. Keep the original worker on migrated hosts.
 - With the daemon stopped, use `setup.cmd rollback` for the last overlay or `setup.cmd uninstall` for the original registrations. Installed files, private settings, backups, the desktop and conversation database remain in place. Pass `--home PATH` before a subcommand to select an isolated home.
+
+### Optional desktop file paste
+
+For the pinned Windows 0.22.1 desktop, close the client and run these commands in PowerShell from the extracted kit. Set `$resources` to the actual installation if it differs.
+
+```powershell
+$resources = "$env:LOCALAPPDATA\Programs\Paseo\resources"
+$backup = "$env:LOCALAPPDATA\PaseoSetup\Paseo-X\renderer-backup"
+node tools/desktop-paste.cjs install $resources $backup
+node tools/desktop-paste.cjs check $resources $backup
+```
+
+Keep the backup and use the same paths with `restore` before upgrading the desktop or removing this patch. The script checks all three renderer assets and refuses unfamiliar builds. Restart the client. Copy files in Explorer and press Ctrl+V in a connected chat. Documents upload to the selected host in order, with a file counter and a 50 MiB limit per file. Images and text keep their existing handlers. Check the attachment list before sending.
