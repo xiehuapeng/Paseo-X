@@ -2,6 +2,7 @@ name: Windows overlay
 on:
   workflow_dispatch:
   push:
+    branches: ['feature/portable-0221']
     tags: ['v0.22.1-x.*']
   pull_request:
     paths: ['tools/**', 'paseo-agent-sidebar/**', 'agy-desktop-usage/**', 'sync/**', 'setup.cmd', '.github/workflows/windows.yml']
@@ -30,6 +31,11 @@ jobs:
         working-directory: paseo-agent-sidebar
       - run: python -B -m unittest discover -s tools
       - run: python -B tools/package.py
+      - name: Validate archive checksum
+        run: |
+          $zip = Get-ChildItem dist -Filter *.zip
+          $expected = (Get-Content ($zip.FullName -replace '\.zip$', '.sha256')).Split(' ')[0]
+          if ((Get-FileHash $zip.FullName -Algorithm SHA256).Hash -ne $expected) { throw 'Checksum mismatch' }
       - uses: actions/upload-artifact@v4
         with:
           name: windows-overlay
