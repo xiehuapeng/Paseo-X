@@ -1,25 +1,33 @@
 # Paseo-X
 
-**在笔记本上找到台式机的 AI 会话，接着做。**
+**一个工作空间，多个 AI Agent。随时接着做。**
 
 [English](README.en.md) · [版本记录](https://github.com/xiehuapeng/Paseo-X/releases) · [部署与恢复](docs/operations.zh-CN.md)
 
-Paseo-X 为 [Paseo](https://github.com/getpaseo/paseo) 增加了 Windows 双机工作流。把两台电脑接入同一个侧栏，按项目找到会话，查看它在哪台机器运行，再切回原主机继续工作。两台电脑各自保留账号、工作目录和原生会话库。
+Paseo-X 基于 [Paseo](https://github.com/getpaseo/paseo)，把不同 AI Agent 的会话放进同一个工作空间。你可以按项目找回原生对话，把任务交给另一个 Agent，或在切换设备后回到原主机继续工作。
 
-![按项目、主机、Agent 和最近活动浏览会话，再打开共享额度](docs/media/tour.gif)
+![按 Agent、项目、最近活动和主机浏览会话，查看剩余额度](docs/media/tour.gif)
 
-[项目视图](docs/media/project.png) · [额度面板](docs/media/quota.png)　演示使用真实侧栏组件、示例数据和替代图标，在独立的 Web 环境中渲染。
+[Agent 视图](docs/media/agent.png) · [项目视图](docs/media/project.png) · [额度面板](docs/media/quota.png)
 
-## 从一个项目开始
+演示在独立 Web 环境中渲染真实侧栏组件，使用示例数据和替代图标。
 
-- **找到会话**　打开「会话导航」，选择「项目」。同名项目会标明主机，切到「最近」可以按活动时间找回刚才的工作。
-- **换一个 Agent 接手**　交接时传递此前对话的摘要，保留原分组。接手的 Agent 可能看不到所有历史细节。
-- **跟进反重力子任务**　查看原生记录提供的嵌套会话、时间线和待办。原生端未记录的子任务无法补出。
-- **核对剩余额度**　点击仪表盘，查看反重力和 Codex 的读数、来源和时间。双机按账号匹配后交换快照。超过 30 分钟的读数会标为过时。
+## 一个项目，多个 Agent
 
-## 试用前先读
+- **找回对话**　忘了上次用哪个 Agent 审查代码？按项目或最近活动查找会话。侧栏会显示原生历史的同步状态。
+- **交接任务**　切换 Agent 时保留原分组，并传递对话摘要。摘要可能省略细节，关键要求请在交接后核对。
+- **跟进子任务**　查看 Antigravity（反重力）原生记录中的嵌套会话、时间线和待办。可见内容取决于原生端记录。
+- **查看额度**　在同一面板核对 Codex 和反重力的剩余额度、来源与时间。超过 30 分钟的读数会标为过时。
 
-当前版本 [0.22.1-x.1](https://github.com/xiehuapeng/Paseo-X/releases/tag/v0.22.1-x.1) 基于 Paseo 0.22.1。发布包用于升级已配置的双机环境，需要已有的主机绑定、SSH 连接和本机 Agent 登录。新用户可以先在独立目录运行侧栏分组测试，无需连接真实账号。
+## 跨设备使用示例
+
+假设你在工作站上启动了一次代码审查，之后换到笔记本。打开「主机」视图，选中工作站上的原会话，就能继续跟进。每台主机保留自己的账号、工作目录和原生会话库。只有账号匹配时，两端才交换额度快照。
+
+## 当前部署范围
+
+[0.22.1-x.1](https://github.com/xiehuapeng/Paseo-X/releases/tag/v0.22.1-x.1) 基于 Paseo 0.22.1。**当前升级包面向已配置的两台 Windows 主机**，需要已有的主机绑定、SSH 连接和本机 Agent 登录。部署脚本要求两条主机映射，尚未提供单机或任意数量主机的通用安装流程。
+
+只想试试会话分组逻辑？在独立目录运行以下测试即可，无需登录 Agent。
 
 ```powershell
 git clone https://github.com/xiehuapeng/Paseo-X.git
