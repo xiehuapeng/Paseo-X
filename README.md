@@ -1,8 +1,12 @@
 # Paseo-X
 
-Windows 双机增强版 0.21.4-x.3。继续用桌面上的 Paseo 或已配对的手机。每台电脑保有自己的会话、账号、项目、额度缓存和连接身份。
+Windows 双机增强版 0.22.1-x.1。继续用桌面上的 Paseo 或已配对的手机。每台电脑保有自己的会话、账号、项目、额度缓存和连接身份。
 
-## x.3 更新
+## 0.22.1-x.1
+
+「反重力」沿用 agydesktop 身份、桌面数据目录和本机桥接。安装时从官方桌面包加载反重力插件源码，保留子任务观察、嵌套会话、时间线和待办映射。插件入口沿用 X 的共享额度卡。完全访问保留为手动选择。既有会话补充官方持久化元数据，回放仍按原生 ID 比对。只有原生端提供了相应记录才能显示子任务。已绑定的 ACP 主会话在搜索索引落后时，仅在已索引部分与原生轨迹完全一致、输入的两份记录均相符时读取后续消息。新工作区允许不指定项目。
+
+## 保留的 x.3 增强
 
 反重力已绑定会话增量回放时，按完整输入摘要区分连续提问与单条消息分块。仅在原有历史与原生记录前缀一致时追加，保留原线程和历史校验。重载失败时侧栏显示「同步失败，待重试」。检查命令列出反重力各状态的会话数。
 
@@ -32,14 +36,14 @@ Set-Location $kit
 | updates | 读取官方最新发布版本，写入用户本机的 PaseoSetup/Paseo-X/update.json，绝不下载更新 |
 | test | 隔离验证同步、Codex 回放和交接。存在开发依赖时也做类型与侧栏测试 |
 | backup | 在本机 PaseoX-Recovery 下创建独立快照。可用 verify --snapshot 时间戳 校验 |
-| install | 从独立暂存目录升级 x.2 或已热修的 x.2，核对原文件后切换侧栏和同步组件 |
-| rollback | 恢复升级前的 x.2 侧栏及同步组件，需保留原目录和 previous-x2。不会倒回或覆盖对话数据库 |
+| install | 在独立暂存目录执行 stage 后，从空闲的 0.21.4-x.3 升级 |
+| rollback | 恢复 0.21.4-x.3 程序、侧栏和同步组件，需保留旧目录和 pre-0.22.1-x.1。不会倒回或覆盖对话数据库 |
 
 计划任务 Paseo-X-UpdateCheck 每周一 11 点在登录用户下检查 GitHub，错过后有机会补跑。任务结果可在任务计划程序中查看。桌面端选择 Stable 和 Notify。新安装的系统需先建立本机配置与原生 Agent 登录，再恢复其本地部署。此版以现有两台主机为目标。入口和扩展目录一致，桌面托管后台与独立 CLI 两种方式均受支持。保留独立后台时，勿再启动第二个占用同一主目录、端口和身份的后台。
 
 ## 代码和数据
 
-- core 是官方 [getpaseo/paseo](https://github.com/getpaseo/paseo) 的 Git 子模块，固定 v0.21.4 提交 f2d793000f006a75e9fa2e89eafc8559c0a63c34。遵守上游 LICENSE、NOTICE 和各第三方许可。本仓库不分发官方二进制文件。
+- core 是官方 [getpaseo/paseo](https://github.com/getpaseo/paseo) 的 Git 子模块，固定 v0.22.1 提交 81466668f3492d29ab4586eb1f91632fa9b889f5。遵守上游 LICENSE、NOTICE 和各第三方许可。本仓库不分发官方二进制文件。
 - paseo-agent-sidebar 与 agy-desktop-usage 分别提供会话导航和反重力额度。sampler 是本机采集程序。示例主机名、项目与 SSH 路由在部署时由 tools/host_profile.py 用本机原侧栏还原。
 - sync 包含原生会话检测、交接、项目归类及回放。acp 是原生 Agent 桥接，codex 包含 Windows 启动适配与离线测试。muse 仅在原有 Muse 主机启用，adapter 对应上游提交 824aa5fb0da9bc250c8f1a6d1bfd9775b2000f06 加本地补丁，保留原 MIT 许可。
 - 双机既有同步任务、ACP 启动命令、模型目录和采样配置保持原位。安装器先比对已部署文件，差异需审阅后发布。升级时不能把仓库根目录覆盖到运行目录。不要加入真实配置、模型列表、SSH 路由、日志、配对码、主机身份、原生数据库、收件箱和恢复目录。
@@ -49,8 +53,9 @@ Set-Location $kit
 1. 使用 Git 子模块拉取指定官方提交。用 git -C core fetch origin tag v版本号 获取候选，单独开适配分支，比较 core 的协议、插件、CLI、数据库和客户端。保留前一版标签。
 2. 适配后同步更新 tools/manage.py 的版本、侧栏 SDK、插件 requirements 和测试。sync/codex-history.cjs 使用官方内部时间线接口，遇到未验版本会拒绝写入。只有在候选版本隔离环境通过两项回放测试后才能放行。
 3. 在构建机 paseo-agent-sidebar 内执行 npm ci --ignore-scripts。运行入口 test。使用配置好的 Muse 虚拟环境，在 muse/adapter 中把 PYTHONPATH 指向 src 后运行 python -m pytest tests/test_paseo.py tests/test_paseo_cloud.py。禁止向真实用户线程发送测试消息。
-4. 提交前审核 git diff --cached 和 git ls-files，排除真实设备绑定和凭据。使用 git archive --format=zip --output=../kit.zip HEAD 生成部署包。按 SHA-256 核对，解到用户本机的 PaseoSetup/Paseo-X/stage-x3。按需执行 tools/register-update.ps1，已有任务不重复注册。
-5. 在每台主机原 kit 目录执行 backup。先在一端的 stage-x3 执行 paseo-x.cmd install，成功后将原 kit 改名为 kit-x2、stage-x3 改名为 kit。执行 check，核实插件和会话再部署另一端。保留旧目录。若运行中的桥接或同步程序与新版不同，安装器会核对旧 kit，替换这两个程序和相关测试并重启同步任务。已有 Agent 进程在下次启动时使用新版桥接。
+4. 提交前审核 git diff --cached 和 git ls-files，排除真实设备绑定和凭据。使用 git archive --format=zip --output=../kit.zip HEAD 生成部署包。按 SHA-256 核对，解到用户本机的 PaseoSetup/Paseo-X/stage-0221。按需执行 tools/register-update.ps1，已有任务不重复注册。
+5. 两机原 kit 分别执行 backup。校验官方 Windows x64 安装包与 SHA256SUMS 后将桌面程序解到 %LOCALAPPDATA%/Programs/Paseo-Desktop-0.22.1。独立后台主机同时在 Programs/Paseo-CLI-0221 安装 @getpaseo/cli@0.22.1。
+6. 将新版侧栏 package.json 与 package-lock.json 复制到 PaseoSetup/Paseo-X/releases/0.22.1-x.1/paseo-agent-sidebar，在该目录执行 npm ci --ignore-scripts。先在台式机 stage-0221 运行 paseo-x.cmd stage，空闲时用登录用户执行 paseo-x.cmd install。检查版本、服务身份、插件、会话和远程读数后再升级笔记本。桌面托管主机保持单一 Paseo 窗口，使用独立于 Paseo 的进程执行 when-idle，等全部 Agent 空闲后再正常关闭和重开客户端。升级时保留旧程序、旧 kit、插件与本机快照，禁止直接在仓库根目录运行安装操作。
 
 ## 恢复
 

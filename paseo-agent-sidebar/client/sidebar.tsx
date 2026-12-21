@@ -167,7 +167,7 @@ export function SessionSidebar({ theme, layout, active, navigation }: PluginSide
   const projects = useProjects({ groupBy: p => ({ key: p.ref.key, title: p.displayName }) });
   const workspaces = useWorkspaces({
     where: w => !w.background && !w.archivingAt,
-    groupBy: w => ({ key: w.project?.key ?? w.hostId, title: w.projectDisplayName }),
+    groupBy: w => ({ key: w.project?.key ?? w.hostId, title: w.projectDisplayName ?? "无项目" }),
   });
   const agents = useAgents({ where: visibleAgent, orderBy: ["lastActivityAt", "desc"] });
   const byWorkspace = useAgents({ where: visibleAgent, groupBy: a => a.workspace.key });

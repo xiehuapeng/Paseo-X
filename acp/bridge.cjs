@@ -16,8 +16,19 @@ const commands = {
 const [binary,...args] = commands[provider];
 const env = {...process.env};
 if (provider === 'dsh') env.ELECTRON_RUN_AS_NODE = '1';
+if(provider==='agydesktop' && process.argv.includes('--version')){
+  const result=require('node:child_process').spawnSync(binary,['--version'],{stdio:'inherit',windowsHide:true});
+  process.exit(result.status??1);
+}
 const child = spawn(binary,args,{env,windowsHide:true,stdio:['pipe','pipe','inherit']});
-const probe = env.NO_BROWSER === 'true' && !env.PASEO_AGENT_ID;
+const official = provider==='agydesktop' && process.argv.includes('--app-data-dir');
+const probe = (official || env.NO_BROWSER === 'true') && !env.PASEO_AGENT_ID;
+function catalogOptions(model){
+  const models=catalog.load().models;
+  if(!models)return [];
+  return [{category:'model',id:'model',name:'Model',type:'select',currentValue:model??models.currentModelId,
+    options:models.availableModels.map(m=>({value:m.modelId,name:m.name}))}];
+}
 const catalog = require('./model-catalog.cjs').forProvider(provider);
 const opening = new Set();
 const restored = new Map();
@@ -44,9 +55,9 @@ input.on('line',line=>{
   const msg=JSON.parse(line);
   // Paseo uses session/new for catalog discovery. Never allocate a durable chat for this.
   if(probe && msg.method==='session/new')
-    return answer(msg.id,{sessionId:'paseo-catalog',...catalog.load()});
+    return answer(msg.id,{sessionId:'paseo-catalog',...catalog.load(),...(official?{configOptions:catalogOptions()}: {})});
   if(probe && msg.params?.sessionId==='paseo-catalog') {
-    if (msg.id != null) answer(msg.id,{});
+    if (msg.id != null) answer(msg.id,official?{configOptions:catalogOptions(msg.params.value)}:{});
     return;
   }
   if(!probe && (msg.method==='session/new'||msg.method==='session/load'))opening.add(msg.id);

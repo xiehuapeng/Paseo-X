@@ -9,7 +9,7 @@ async function main() {
   const server = process.versions.electron
     ? path.join(path.dirname(process.execPath), 'resources/app.asar/node_modules/@getpaseo/server')
     : path.join(process.env.LOCALAPPDATA, 'Programs/Paseo-CLI/node_modules/@getpaseo/server');
-  assert.equal(JSON.parse(readFileSync(path.join(server, 'package.json'), 'utf8')).version, '0.21.4');
+  assert.equal(JSON.parse(readFileSync(path.join(server, 'package.json'), 'utf8')).version, '0.22.1');
   const api = part => import(pathToFileURL(path.join(server, 'dist/server/server/agent', part)).href);
   const {threadItemToTimeline} = await api('providers/codex-app-server-agent.js');
   const {planProviderHistory} = await api('timeline/internal/provider-history.js');

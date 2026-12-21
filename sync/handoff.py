@@ -19,10 +19,22 @@ def markers(db, aid):
         AND r.item_type='provider_switch' ORDER BY r.seq_start""", (aid,))]
 
 
+def native_id(provider, sid):
+    if provider=="agydesktop" and sid and sid.startswith("plugin:"):
+        return json.loads(sid[7:])["data"]["sessionId"]
+    return sid
+
+
+def import_id(provider, sid):
+    if provider=="agydesktop":
+        return "plugin:"+json.dumps({"version":1,"data":{"sessionId":sid}},separators=(",",":"))
+    return sid
+
+
 def segments(switches, provider, sid, current=True):
     start, previous = 0, None
     for seq, switch in switches:
-        if (switch["fromProvider"], switch.get("fromSessionId")) == (provider, sid):
+        if (switch["fromProvider"], native_id(switch["fromProvider"],switch.get("fromSessionId"))) == (provider, sid):
             yield start, seq, previous
         start, previous = seq, switch
     if current and (previous is None or previous["toProvider"] == provider):
@@ -127,8 +139,8 @@ def resume(home, db, agent, provider, cwd):
                   and m.get("fromSessionId")), None)
     if not prior:
         return None
-    sid = prior["fromSessionId"]
-    if not any(p["provider"] == provider and p["sessionId"] == sid
+    sid = native_id(provider,prior["fromSessionId"])
+    if not any(p["provider"] == provider and native_id(provider,p["sessionId"]) == sid
                for p in agent.get("previousSessions", [])):
         return None
     import sync

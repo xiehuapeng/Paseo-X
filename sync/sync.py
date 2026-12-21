@@ -54,6 +54,8 @@ def cli(*args):
     programs = LOCAL / "Programs"
     env = os.environ.copy()
     bundle = programs / "Paseo" / "resources"
+    if (programs/"Paseo-Desktop-0.22.1/Paseo.exe").exists():
+        bundle = programs/"Paseo-Desktop-0.22.1/resources"
     if (bundle / "app.asar").is_file():
         cmd = [bundle.parent / "Paseo.exe", "--disable-warning=DEP0040",
                bundle / "app.asar.unpacked/dist/daemon/node-entrypoint-runner.js", "node-script",
@@ -81,7 +83,7 @@ def inventory():
         provider = agent["provider"]
         if provider not in by_provider:
             continue
-        sid = (agent.get("persistence") or {}).get("sessionId")
+        sid = handoff.native_id(provider,(agent.get("persistence") or {}).get("sessionId"))
         if not sid:
             continue
         if any(agent.get(k) for k in ("archivedAt", "parentAgentId", "internal", "background")):
@@ -266,9 +268,11 @@ def verify(agent_id, row):
 def codex_increment(agent,row,home=HOME):
     installed = LOCAL/"Programs"
     env=os.environ.copy()
-    if (installed/"Paseo/resources/app.asar").is_file():
-        program=installed/"Paseo/Paseo.exe"
-        modules=installed/"Paseo/resources/app.asar/node_modules"
+    app=installed/"Paseo-Desktop-0.22.1"
+    if not app.exists():app=installed/"Paseo"
+    if (app/"resources/app.asar").is_file():
+        program=app/"Paseo.exe"
+        modules=app/"resources/app.asar/node_modules"
         env["ELECTRON_RUN_AS_NODE"]="1"
     else:
         program=shutil.which("node")
@@ -323,7 +327,7 @@ def process(row,agent,cycle,config,apply):
         if new:
             if not Path(row["cwd"]).is_dir() or re.search(r"[\r\n,]",row["project"]):
                 return "review"
-            cli("agent","import",sid,"--provider",provider,"--cwd",row["cwd"],
+            cli("agent","import",handoff.import_id(provider,sid),"--provider",provider,"--cwd",row["cwd"],
                 "--label","nativeProject="+row["project"])
             for delay in (0.15,0.5,1,2):
                 time.sleep(delay)

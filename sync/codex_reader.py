@@ -89,7 +89,7 @@ def _messages(history, sid):
     human = False
     for row in rows:
         item = json.loads(row[0])
-        # Paseo 0.21.4 extractUserText joins text blocks with one newline, skipping images.
+        # Paseo 0.22.1 extractUserText joins text blocks with one newline, skipping images.
         parts = [p["text"] for p in item["content"] if p["type"] == "text"]
         text = "\n".join(parts).strip()
         if text:

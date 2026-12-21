@@ -119,6 +119,17 @@ class AntigravityReaderTest(unittest.TestCase):
         self.index.execute("UPDATE conversations_fts SET chunk_index=0")
         self.assertEqual(agy_reader.scan({self.session}, 0), [])
 
+    def test_bound_stale_index_must_be_exact_prefix(self):
+        self._bound_acp()
+        self.index.execute("INSERT INTO conversations_fts VALUES (?, -1, 0, '', 2, '', '')", (self.session,))
+        self.index.execute("INSERT INTO conversations_fts VALUES (?, 0, 0, '', 0, '甲', '[[0,0]]')", (self.session,))
+        self.assertFalse(agy_reader.scan(set(), 0))
+        row, = agy_reader.scan({self.session}, 0)
+        self.assertTrue(row["ready"])
+        self.assertEqual(row["users"], ["甲", "乙"])
+        self.index.execute("UPDATE conversations_fts SET user_body='错' WHERE chunk_index=0")
+        self.assertFalse(agy_reader.scan({self.session}, 0))
+
     def test_acp_mismatching_text_or_nonhuman_fails_closed(self):
         self._bound_acp()
         self.trajectory.execute("UPDATE steps SET metadata=X'1801' WHERE idx=2")

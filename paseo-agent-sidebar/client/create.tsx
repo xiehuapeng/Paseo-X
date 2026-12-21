@@ -94,7 +94,7 @@ export function CreateSession({ node, markers, layout, theme, navigation, onClos
 
   const trashed = new Set(markers.filter(m=>m.kind==="project" && m.hostId===host && m.bucket==="trash").map(m=>m.id));
   const workspaces = useWorkspaces({
-    hosts: [host], where: w => !w.background && !w.archivingAt && !trashed.has(w.projectId), orderBy: "projectDisplayName",
+    hosts: [host], where: w => !w.background && !w.archivingAt && (w.projectId===null||!trashed.has(w.projectId)), orderBy: "projectDisplayName",
     groupBy: w => ({ key: w.ref.key, title: [w.projectDisplayName, w.title || w.name]
       .filter((x, i, all) => x && all.indexOf(x) === i).join(" · ") }),
   });

@@ -128,13 +128,21 @@ def _conversation(row, index, home, known, since):
             "SELECT idx, metadata FROM steps WHERE step_type=14 ORDER BY idx"
         ) if _fields(meta).get(3) == 4]
         texts = _user_texts(index, session) if has_index else _bound_user_texts(trajectory)
+        # The desktop FTS can stop at the last GUI turn of an already bound ACP chat.
+        stale = has_index and origin[0] == 17 and 0 < row["indexed_steps"] < row["step_count"]
+        if stale:
+            full = _bound_user_texts(trajectory)
+            prefix = {i: t for i, t in full.items() if i < row["indexed_steps"]}
+            if not prefix or prefix != texts:
+                return None
+            texts = full
     if not user_steps or user_steps[0] != 0:
         return None
     if not texts.keys() == set(user_steps) or not all(texts.values()):
         return None
     users = [texts[i] for i in user_steps]
     ready = (row["status"] == "CASCADE_RUN_STATUS_IDLE" and not row["not_fully_idle"]
-             and (not has_index or row["indexed_steps"] == row["step_count"])
+             and (not has_index or stale or row["indexed_steps"] == row["step_count"])
              and row["step_count"] == last[0] + 1
              and last[2] == 3 and last[1] in (15, 17) and last[0] > user_steps[-1])
     extra = {}

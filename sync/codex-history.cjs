@@ -7,7 +7,7 @@ const {pathToFileURL}=require('node:url');
 async function main() {
   const [server, file, agentId, threadId, expected, home] = process.argv.slice(2);
   const api=part=>import(pathToFileURL(path.join(server,'dist/server/server/agent',part)).href);
-  if (JSON.parse(fs.readFileSync(path.join(server,'package.json'),'utf8')).version!=='0.21.4')
+  if (JSON.parse(fs.readFileSync(path.join(server,'package.json'),'utf8')).version!=='0.22.1')
     throw Error('unsupported version');
   const {threadItemToTimeline}=await api('providers/codex-app-server-agent.js');
   const {createStoredAgentTimeline}=await api('timeline/index.js');

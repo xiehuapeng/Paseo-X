@@ -8,9 +8,9 @@
     "test": "node --test tests/*.test.mjs"
   },
   "devDependencies": {
-    "@getpaseo/plugin": "0.21.4",
-    "@getpaseo/protocol": "0.21.4",
-    "@getpaseo/client": "0.21.4",
+    "@getpaseo/client": "0.22.1",
+    "@getpaseo/plugin": "0.22.1",
+    "@getpaseo/protocol": "0.22.1",
     "@types/react": "19.2.14",
     "react": "19.2.3",
     "react-native": "0.86.3",

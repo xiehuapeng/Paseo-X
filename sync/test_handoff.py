@@ -210,6 +210,15 @@ class Handoff(unittest.TestCase):
         ids=[json.loads(line)["params"]["update"]["messageId"] for line in out.splitlines()[:-1]]
         self.assertEqual(ids,["one","one","two","native:session:2"])
 
+    def test_official_acp_handles(self):
+        handle=handoff.import_id("agydesktop","thread")
+        self.assertEqual(handle,'plugin:{"version":1,"data":{"sessionId":"thread"}}')
+        for sid in ("thread",handle):
+            self.assertEqual(handoff.native_id("agydesktop",sid),"thread")
+            switch=dict(fromProvider="agydesktop",fromSessionId=sid,toProvider="codex")
+            self.assertEqual(list(handoff.segments([(5,switch)],"agydesktop","thread")),[(0,5,None)])
+        self.assertEqual(handoff.native_id("codex",handle),handle)
+
     def test_unique_target(self):
         agent={"cwd":str(self.home),"previousSessions":[{"provider":"dsh","sessionId":"d"}]}
         route=codex_reader._paseo_route

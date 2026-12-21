@@ -203,11 +203,11 @@ async function inspect(c:Client,t:Target) {
   return {preview,fingerprint,saved};
 }
 
-// 0.21.4 removes a project's registration by archiving all active workspaces, including native Codex threads.
+// 0.22.1 removes a project's registration by archiving all active workspaces, including native Codex threads.
 async function finalize(c:Client, row:Saved, p:RpcOutput<typeof manage>, nativeOK:boolean) {
   if (row.kind==="agent") await c.deleteAgent(row.id);
   else if(row.kind==="project" && !row.provider) {
-    if(p.worktree || p.terminals || c.getLastServerInfoMessage()?.version!=="0.21.4")
+    if(p.worktree || p.terminals || c.getLastServerInfoMessage()?.version!=="0.22.1")
       throw Error("有独立工作树、已打开的终端或服务版本已变化，请先核对。");
     if(p.linked && !nativeOK) throw Error("该项目仍关联原生会话，需要单独确认联动。");
     await c.removeProject(row.id);
