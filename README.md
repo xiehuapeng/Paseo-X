@@ -25,7 +25,9 @@ Paseo-X 基于 [Paseo](https://github.com/getpaseo/paseo)，把不同 AI Agent �
 
 ## Windows 安装
 
-**0.22.1-x.6 候选版** 支持按会话释放 Codex 占用。启用 [Windows 启动器更新](docs/portable.md#codex) 后，新启动的受管会话空闲 60 秒自动释放，下次发消息时沿用原会话 ID。也可右键或长按侧栏会话查看占用来源，按需释放。
+**[下载 0.22.1-x.6 正式版 · Windows x64](https://github.com/xiehuapeng/Paseo-X/releases/download/v0.22.1-x.6/Paseo-X-0.22.1-x.6-windows-x64.zip)** · [SHA-256](https://github.com/xiehuapeng/Paseo-X/releases/download/v0.22.1-x.6/Paseo-X-0.22.1-x.6-windows-x64.sha256) · [更新说明](https://github.com/xiehuapeng/Paseo-X/releases/tag/v0.22.1-x.6)
+
+本版支持按会话释放 Codex 占用。已使用 PaseoSetup 启动器的主机启用 [Windows 启动器更新](docs/portable.md#codex) 后，新启动的受管会话空闲 60 秒自动释放，下次发消息时沿用原会话 ID。也可右键或长按侧栏会话查看占用来源，按需释放。
 
 可以从单机起步，之后按需添加主机。先安装 Python 3.12 和 Node.js 24 或 26（含 npm），退出 Paseo 并停止目标后台，在解压目录双击 `setup.cmd`。已有官方 Paseo 0.22.1 时只安装扩展。未安装时，入口会在 Windows x64 下载并核验固定版本的官方安装程序。
 
