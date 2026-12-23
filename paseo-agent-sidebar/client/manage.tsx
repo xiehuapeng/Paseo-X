@@ -5,6 +5,7 @@ import { useHosts, useRpc, type PluginSidebarViewProps } from "@getpaseo/plugin/
 import { Icon, ScrollView } from "@getpaseo/plugin/client/ui";
 import { assign, archives, manage, type Target } from "../shared/manage";
 import { providerNames } from "./grouping";
+import { ReleaseControl } from "./release";
 
 type Preview = RpcOutput<typeof manage>;
 type Entry = RpcOutput<typeof archives>["rows"][number];
@@ -195,6 +196,9 @@ export function ManagePanel({target, layout, theme, onClose, shortcuts, toggleSh
       </> : <>
         {(entry || info.archived || oldShortcut) && option("restore","ArchiveRestore",entry?.bucket==="hidden"?"取消隐藏":"恢复"+object)}
         {!info.archived && !entry && !oldShortcut && <>
+          {item.kind==="agent" && info.providers.includes("codex") &&
+            <ReleaseControl hostId={item.hostId} agentId={item.id} theme={theme} layout={layout}
+              busy={info.busy} saving={saving} onSaving={setSaving} onRefresh={()=>setRefresh(refresh+1)}/>}
           {info.casual && <>
             {!!info.assigned && <Text style={muted}>{projectName?"侧栏归属 · "+projectName:"原归类项目不可用"}，仍使用上方目录</Text>}
             {button(info.assigned?"改归其他项目":"归入项目","Folder",()=>setChoosing(true))}

@@ -8,6 +8,8 @@ import { projectLinks } from "../shared/project-links";
 import { createHostClient } from "@getpaseo/client/node";
 import type { RpcInput, RpcOutput } from "@getpaseo/plugin";
 import { assign, casual, archives, manage, marker, view, type Target } from "../shared/manage";
+import { release } from "../shared/release";
+import { releaseOnHost } from "./release";
 import { month, readShelf, replace, same, serialized, type Saved } from "./shelf";
 
 type Client = ReturnType<typeof createHostClient>;
@@ -77,6 +79,13 @@ const stored = (hostId:string)=>readShelf().filter(r=>r.hostId===hostId);
 export function listView(input:RpcInput<typeof view>) {
   return atHost(input.hostId,async()=>({items:stored(input.hostId).map(({id,hostId,kind,bucket,provider})=>
     ({id,hostId,kind,bucket,provider})),sync:readSync().health}),{name:view.name,input});
+}
+
+export function releaseAgent(input:RpcInput<typeof release>) {
+  return atHost(input.hostId,async c=>{
+    const snapshot=await c.fetchAgent({agentId:input.agentId});
+    return releaseOnHost(input,snapshot?.agent);
+  },{name:release.name,input});
 }
 
 export function listArchive(input:RpcInput<typeof archives>) {

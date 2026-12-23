@@ -62,6 +62,28 @@ function key(t,a,r) { return JSON.stringify([t,a,r ?? 'user']); }
 function effective(r) { return key(r.sandbox?.type,r.approvalPolicy,r.approvalsReviewer); }
 let init, root, server, serial = 0, closing = false;
 const requests = new Map(), pending = new Set(), terminals = new Set();
+const inflight = new Set(), turns = new Set();
+let revision = 0, parked = false, queue = Promise.resolve();
+const idle = require('./idle.cjs').watch({
+  home:env.PASEO_HOME || path.join(require('node:os').homedir(),'.paseo'), agentId:env.PASEO_AGENT_ID,
+  snapshot:()=>({
+    child:!closing && !parked && !server?.replaced && !root?.params.ephemeral && server,
+    threadId:root?.id, revision, parked,
+    busy:!!(root?.fresh || root?.first || inflight.size || pending.size || terminals.size || turns.size || requests.size)
+  }),
+  park(child) {
+    // Drain this private app-server. Requests arriving during shutdown wait for close.
+    parked = true;
+    child.replaced = true;
+    queue = once(child,'close').then(()=>{server = undefined;});
+    child.stdin.end();
+    return queue;
+  }
+});
+if (idle) {
+  setInterval(()=>idle.tick().catch(()=>{}),1000).unref();
+  process.on('exit',idle.clear);
+}
 const print = raw => process.stdout.write(raw+'\n');
 function start() {
   const child = spawn(exe,args,{...opts,stdio:['pipe','pipe','inherit']});
@@ -83,7 +105,14 @@ function start() {
       else q.resolve(m.result);
       return;
     }
+    if (!m.method) inflight.delete(m.id);
     if (m.method && m.id != null) pending.add(m.id);
+    if (m.method === 'turn/started') turns.add(m.params.turn.id);
+    if (m.method === 'turn/completed') turns.delete(m.params.turn.id);
+    if (m.method === 'turn/started' || m.method === 'turn/completed' || (m.method && m.id != null)) {
+      revision++;
+      idle?.activity();
+    }
     if (m.method === 'item/started' && m.params.item?.type === 'commandExecution') terminals.add(m.params.item.id);
     if (m.method === 'item/completed') terminals.delete(m.params.item?.id);
     if (root?.first && ((m.method === 'turn/started' && m.params.threadId === root.id) ||
@@ -103,6 +132,8 @@ function start() {
       }
       if (m.result?.thread && (!root || root.id === m.result.thread.id)) {
         root = {id:m.result.thread.id, ...saved, mode:effective(m.result)};
+        parked = false;
+        idle?.activity();
       }
     }
     print(raw);
@@ -112,6 +143,12 @@ function start() {
     if (child === server && !child.replaced) process.exit(code ?? 1);
   });
   return child;
+}
+
+async function restart() {
+  server = start();
+  await server.call('initialize',init);
+  server.send('{"method":"initialized","params":{}}');
 }
 
 async function change(p, target) {
@@ -136,10 +173,8 @@ async function change(p, target) {
   server.stdin.end();
   await once(server,'close');
   if (closing) return process.exit(0);
-  server = start();
   try {
-    await server.call('initialize',init);
-    server.send('{"method":"initialized","params":{}}');
+    await restart();
     const r = await server.call('thread/resume',resume);
     if (r.thread.id !== root.id || effective(r) !== target) throw new Error('Codex 未接受目标权限');
     root.mode = target;
@@ -152,6 +187,31 @@ async function change(p, target) {
 
 async function forward(m,raw) {
   const p = m.params;
+  if (closing) return;
+  // An empty private runtime has no loaded threads or background terminals.
+  // Paseo polls both inventories even while the session is idle.
+  if (parked && !server && (m.method === 'thread/loaded/list' ||
+      (m.method === 'thread/backgroundTerminals/list' && p.threadId === root.id))) {
+    inflight.delete(m.id);
+    return print(JSON.stringify({id:m.id,result:{data:[],nextCursor:null}}));
+  }
+  if (!server) await restart();
+  if (parked && p?.threadId === root.id && (m.method === 'thread/resume' || m.method === 'turn/start')) {
+    idle.clear();
+  }
+  // Paseo normally checks thread/loaded/list and resumes before sending. Also cover
+  // a direct turn that raced the idle boundary between that check and turn/start.
+  if (parked && m.method === 'turn/start' && p.threadId === root.id) {
+    const {cwd,model,modelProvider,developerInstructions,config} = root.params;
+    const [type,approvalPolicy,approvalsReviewer] = JSON.parse(root.mode);
+    const resume = {threadId:root.id,cwd,model,modelProvider,developerInstructions,config,excludeTurns:true,
+      sandbox:sandbox[type],approvalPolicy,approvalsReviewer};
+    prepare(resume);
+    const r = await server.call('thread/resume',resume);
+    if (r.thread.id !== root.id || effective(r) !== root.mode) throw new Error('无法按原会话和权限继续，请重试。');
+    parked = false;
+    idle?.activity();
+  }
   if (m.method === 'initialize') init = p;
   if (m.method === 'thread/start' || m.method === 'thread/resume') {
     let expected;
@@ -185,15 +245,18 @@ async function forward(m,raw) {
   if (!closing) server.send(raw);
 }
 server = start();
-let queue = Promise.resolve();
 const input = createInterface({input:process.stdin,crlfDelay:Infinity});
 input.on('line',raw => {
   let m;
   try { m=JSON.parse(raw); } catch { return; }
+  revision++;
+  if (m.method && m.id != null) inflight.add(m.id);
+  if (m.method === 'turn/start' || !m.method) idle?.activity();
   if (!m.method && pending.delete(m.id)) return server.send(raw);
   queue = queue.then(() => forward(m,raw)).catch(e => {
+    inflight.delete(m.id);
     requests.delete(m.id);
     print(JSON.stringify({id:m.id,error:{code:-32603,message:e.message}}));
   });
 });
-input.on('close', () => { closing = true; server.stdin.end(); });
+input.on('close', () => { closing = true; server?.stdin.end(); });

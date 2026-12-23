@@ -21,7 +21,7 @@ import background
 
 SRC = Path(__file__).resolve().parents[1]
 BASE = "0.22.1"
-VERSION = BASE + "-x.5"
+VERSION = BASE + "-x.6"
 SIDE = "paseo-agent-sidebar"
 USAGE = "agy-desktop-usage"
 EXE_HASH = "797dc5f1d09357c85f00ffe22b1aff6360fa7f3ac55fc0873f8e873045326bc2"

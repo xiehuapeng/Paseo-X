@@ -3,7 +3,8 @@ import { registerQuota } from "./server/quota";
 import { registerInbox } from "./server/inbox";
 import { syncMonitor } from "./server/sync";
 import { assign, casual, archives, manage, emptyProjectArchive, view } from "./shared/manage";
-import { assignProject, createCasual, expire, listArchive, listView, manageItem } from "./server/manage";
+import { release } from "./shared/release";
+import { assignProject, createCasual, expire, listArchive, listView, manageItem, releaseAgent } from "./server/manage";
 
 export default function contribute(server: PluginServerContext) {
   const stopQuota=registerQuota(server);
@@ -14,6 +15,7 @@ export default function contribute(server: PluginServerContext) {
   server.handle(casual, createCasual);
   server.handle(assign, assignProject);
   server.handle(manage, manageItem);
+  server.handle(release, releaseAgent);
   server.handle(archives, listArchive);
   server.handle(view, listView);
   const check=()=>expire().catch(()=>console.warn("回收站状态无法核实，已暂停清理。"));

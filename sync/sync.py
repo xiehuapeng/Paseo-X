@@ -321,7 +321,29 @@ def verify(agent_id, row):
             return True
     return False
 
-def codex_increment(agent,row,home=HOME):
+def history_owner(agent, sid, live_agent):
+    """Zero means closed. An idle daemon needs its parked launcher's PID."""
+    status = agent.get("lastStatus")
+    if status != live_agent["status"]:
+        return None
+    if status == "closed":
+        return 0
+    if status != "idle" or any(live_agent.get(k) for k in
+                               ("activeTurn", "localWaitingOn", "nextTurnPending", "pendingPermissions")) or (
+            live_agent.get("backgroundWork") or {}).get("count"):
+        return None
+    try:
+        marker = json.loads((HOME/"paseo-x/idle"/(sid+".json")).read_text("utf-8-sig"))
+    except (OSError, ValueError):
+        return None
+    if (isinstance(marker, dict) and marker.get("parked") is True and marker.get("pid") == 0
+            and marker.get("agentId") == agent["id"] and marker.get("threadId") == sid
+            and type(marker.get("wrapperPid")) is int and marker["wrapperPid"] > 0):
+        return marker["wrapperPid"]
+
+
+def codex_increment(agent,row,home=None,wrapper_pid=0):
+    home = home or HOME
     installed = LOCAL/"Programs"
     env=os.environ.copy()
     app=installed/"Paseo-Desktop-0.22.1"
@@ -333,9 +355,11 @@ def codex_increment(agent,row,home=HOME):
     else:
         program=shutil.which("node")
         modules=installed/"Paseo-CLI/node_modules"
-    path,=(HOME/"agents").glob("**/"+agent["id"]+".json")
+    paths=list((home/"agents").glob("**/"+agent["id"]+".json"))
+    if len(paths)!=1:
+        return "changed"
     args=[program,"--no-warnings",CODE/"codex-history.cjs", modules/"@getpaseo/server",
-          path,agent["id"],row["id"],str(len(row["users"])),home]
+          paths[0],agent["id"],row["id"],str(len(row["users"])),home,str(wrapper_pid)]
     p=subprocess.run(args,env=env,timeout=90,creationflags=subprocess.CREATE_NO_WINDOW,capture_output=True)
     if p.returncode:
         raise RuntimeError("codex-history")
@@ -346,7 +370,7 @@ def process(row,agent,cycle,config,apply):
     sid,provider=row["id"],row["provider"]
     origin = provider+":"+sid
     new=not agent
-    passive = provider=="codex" and agent and agent.get("lastStatus")=="closed"
+    wrapper_pid = None
     now=time.time()
     if new:
         if origin in config["bound"]:
@@ -358,18 +382,22 @@ def process(row,agent,cycle,config,apply):
     else:
         past,queued=conversation(agent["id"],row)
         state=compare(row,past)
+        if queued or not available(cycle.get(agent["id"])):
+            return "busy"
+        if state=="pending" and provider=="codex":
+            wrapper_pid=history_owner(agent,sid,cycle[agent["id"]])
         if state=="pending" and agent.get("previousSessions"):
             # A resumed ID spanning several segments cannot be replayed as a single prefix.
-            if not passive or any(p["provider"]==provider and p["sessionId"]==sid for p in agent["previousSessions"]):
+            if wrapper_pid is None or any(p["provider"]==provider and p["sessionId"]==sid for p in agent["previousSessions"]):
                 state="review"
-        if queued or not available(cycle.get(agent["id"])):
+        if state=="pending" and provider=="codex" and wrapper_pid is None:
             return "busy"
     if not stable(row,now):
         state="busy" if not row["ready"] else "settling"
     if not apply:
         return state
     if state in {"pending","discover"}:
-        retry_key=origin+(":history" if passive else "")
+        retry_key=origin+(":history" if wrapper_pid is not None else "")
         if config["retry"].get(retry_key,0)>now:
             return "retry"
         current=live()
@@ -401,10 +429,13 @@ def process(row,agent,cycle,config,apply):
             if provider in {"dsh","agydesktop"} and not align_acp(agent,row,past):
                 label(agent,row,"review")
                 return "review"
-            if passive:
-                if current[agent["id"]]["status"]!="closed":
+            if provider=="codex":
+                # Reload can interrupt a turn started since the last live snapshot.
+                if history_owner(present,sid,current[agent["id"]])!=wrapper_pid:
                     return "changed"
-                merged=codex_increment(agent,row)
+                merged=codex_increment(agent,row,wrapper_pid=wrapper_pid)
+                if merged=="changed":
+                    return "changed"
                 if merged not in {"appended","unchanged"}:
                     label(agent,row,"review")
                     config["retry"][retry_key]=now+1800
@@ -525,7 +556,7 @@ def cycle(config, apply):
                 state="error"
                 result["errors"][key]=type(exc).__name__
                 if apply:
-                    suffix=":history" if provider=="codex" and agent and agent.get("lastStatus")=="closed" else ""
+                    suffix=":history" if provider=="codex" and agent else ""
                     config["retry"][key+suffix]=time.time()+300
             if state=="retry" and key in config.get("writerWait", []):
                 writer_wait.append(key)

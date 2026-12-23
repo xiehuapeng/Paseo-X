@@ -132,6 +132,57 @@ class WorkerHealth(unittest.TestCase):
         self.assertEqual(report["writerBusy"], 0)
         self.assertEqual(report["errors"], {"codex:sample":"RuntimeError"})
 
+    def test_bound_codex_never_reloads_an_idle_or_rebound_session(self):
+        row = dict(id="new", provider="codex", updated=51, ready=True, users=["one", "two"])
+        agent = dict(id="a", lastStatus="idle", provider="codex", persistence={"sessionId":"new"})
+        current = {"a":{"status":"idle"}}
+        self.live.return_value = current
+        sync.READERS["codex"] = SimpleNamespace(scan=lambda *_: [row])
+        self.enterContext(patch.object(sync,"inventory",return_value=({"codex":{"new":agent}},set())))
+        self.enterContext(patch.object(sync,"conversation",return_value=(["one"],False)))
+        self.enterContext(patch.object(sync,"cli",side_effect=AssertionError("Unexpected CLI action")))
+        self.enterContext(patch.object(sync,"label",return_value=True))
+        self.enterContext(patch.object(sync,"verify",return_value=True))
+        append = self.enterContext(patch.object(sync,"codex_increment",return_value="appended"))
+        marker = sync.HOME/"paseo-x/idle/new.json"
+        marker.parent.mkdir(parents=True)
+        def park(**changes):
+            info = dict(agentId="a",threadId="new",wrapperPid=123,parked=True,pid=0)
+            marker.write_text(json.dumps({**info,**changes}),"utf8")
+        config = dict(since=0,retry={})
+        def run():
+            return sync.process(row,agent,current,config,True)
+
+        self.assertEqual(run(),"busy")
+        marker.write_text("","utf8")
+        self.assertEqual(run(),"busy")
+        for change in (dict(parked=False),dict(pid=1),dict(agentId="b"),dict(threadId="old"),
+                       dict(wrapperPid=None),dict(wrapperPid=0)):
+            park(**change)
+            self.assertEqual(run(),"busy")
+        park()
+        for change in (dict(status="running"),dict(status="closed"),dict(localWaitingOn=1),
+                       dict(pendingPermissions=[{}]),dict(backgroundWork={"count":1})):
+            with patch.dict(current["a"],change):
+                self.assertEqual(run(),"busy")
+        with patch.object(sync,"live",side_effect=lambda: (park(wrapperPid=456),current)[1]):
+            self.assertEqual(run(),"changed")
+        park()
+        agent["previousSessions"]=[dict(provider="codex",sessionId="new")]
+        self.assertEqual(run(),"review")
+        append.assert_not_called()
+        agent["previousSessions"]=[dict(provider="dsh",sessionId="other")]
+        self.assertEqual(run(),"refreshed")
+        append.assert_called_once_with(agent,row,wrapper_pid=123)
+        append.return_value = "changed"
+        self.assertEqual(run(),"changed")
+        self.assertEqual(config["retry"],{})
+        marker.unlink()
+        agent["lastStatus"] = current["a"]["status"] = "closed"
+        append.return_value = "appended"
+        self.assertEqual(run(),"refreshed")
+        append.assert_called_with(agent,row,wrapper_pid=0)
+
 
 if __name__ == "__main__":
     unittest.main()

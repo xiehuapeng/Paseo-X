@@ -58,9 +58,11 @@ def replace_worker_file(target, incoming):
 def upgrade_sync(directory, source):
     """Upgrade the known Windows worker in place, leaving its task and state untouched."""
     scripts = {
-        "codex-history.cjs": {"271ebc78d011e71d169a2f4601e33fbad8b6e1767174591c8470499cd6ef816c"},
+        "codex-history.cjs": {"271ebc78d011e71d169a2f4601e33fbad8b6e1767174591c8470499cd6ef816c",
+                              "41da71191a671d64551e9dead02e2a8c79a6e79fe101bb6a719ba5df902d9186"},
         "sync.py": {"fff4123fbcc288d3977c1d4426018eb7ba2d1d52ec8dbae9c7e36a405f1d06cc",
-                    "5a55e152cada93d5db7c38434a1a952c1f802a5d39e80c7d7fd82e987c493577"},
+                    "5a55e152cada93d5db7c38434a1a952c1f802a5d39e80c7d7fd82e987c493577",
+                    "819ed3dda9093145a61ad2296ef4a7a4441e85f5939eeec54db7edac62120c69"},
     }
     with (directory/"worker.lock").open("a+b") as handle:
         msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)

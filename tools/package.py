@@ -16,7 +16,10 @@ def build():
                     "agy-desktop-usage","docs/portable.md","README.md","README.en.md",
                     "docs/media","docs/operations.zh-CN.md"],cwd=SRC,check=True)
     with zipfile.ZipFile(path) as z:
-        required={"setup.cmd","tools/portable.py","tools/runtime/package-lock.json","docs/portable.md"}
+        required={"setup.cmd","tools/portable.py","tools/runtime/package-lock.json","docs/portable.md",
+                  "tools/update_codex.py","codex/launch.cjs","codex/idle.cjs","sync/release.py",
+                  "paseo-agent-sidebar/client/release.tsx","paseo-agent-sidebar/server/release.ts",
+                  "paseo-agent-sidebar/shared/release.ts"}
         if z.testzip() or not required.issubset(z.namelist()):
             raise ValueError("Incomplete release")
         for f in z.namelist():

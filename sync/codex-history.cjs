@@ -1,19 +1,39 @@
 'use strict';
 // Read the Desktop projection without resuming a thread that Desktop still owns.
-// Only a closed Paseo agent can use this path. Paseo's own timeline engine does the append.
+// A parked launcher leaves the Paseo agent idle. Never reload it to import history.
 const {DatabaseSync}=require('node:sqlite');
 const fs=require('node:fs'), path=require('node:path');
 const {pathToFileURL}=require('node:url');
 async function main() {
-  const [server, file, agentId, threadId, expected, home] = process.argv.slice(2);
+  const [server, file, agentId, threadId, expected, home, owner='0'] = process.argv.slice(2);
+  const wrapperPid = Number(owner);
+  function eligible() {
+    try {
+      const read = name => JSON.parse(fs.readFileSync(name,'utf8').replace(/^\uFEFF/,''));
+      const a = read(file);
+      if (a.id!==agentId || a.provider!=='codex' || a.persistence?.sessionId!==threadId ||
+          (a.persistence.provider && a.persistence.provider!=='codex') ||
+          a.archivedAt || a.internal || a.background || a.parentAgentId || a.labels?.['paseo.parent-agent-id'] ||
+          a.activeTurn || a.waitingOn || a.localWaitingOn || a.nextTurnPending ||
+          a.pendingPermissions?.length || a.backgroundWork?.count ||
+          a.previousSessions?.some(p=>p.provider==='codex' && p.sessionId===threadId)) return;
+      if (wrapperPid===0) return a.lastStatus==='closed' ? a : undefined;
+      if (a.lastStatus!=='idle' || !Number.isInteger(wrapperPid) || wrapperPid<1) return;
+      const marker = read(path.join(home,'paseo-x','idle',threadId+'.json'));
+      if (marker.pid!==0 || marker.parked!==true || marker.wrapperPid!==wrapperPid ||
+          marker.agentId!==agentId || marker.threadId!==threadId) return;
+      process.kill(wrapperPid,0); // Signal 0 checks liveness without sending a signal.
+      return a;
+    } catch { return; }
+  }
+  const changed = () => console.log(JSON.stringify({state:'changed'}));
   const api=part=>import(pathToFileURL(path.join(server,'dist/server/server/agent',part)).href);
   if (JSON.parse(fs.readFileSync(path.join(server,'package.json'),'utf8')).version!=='0.22.1')
     throw Error('unsupported version');
   const {threadItemToTimeline}=await api('providers/codex-app-server-agent.js');
   const {createStoredAgentTimeline}=await api('timeline/index.js');
-  const agent=JSON.parse(fs.readFileSync(file,'utf8').replace(/^\uFEFF/,''));
-  if (agent.id!==agentId || agent.provider!=='codex' || agent.persistence.sessionId!==threadId ||
-      agent.archivedAt || agent.lastStatus!=='closed')throw Error('busy');
+  const agent=eligible();
+  if (!agent) return changed();
   const native=new DatabaseSync(path.join(require('node:os').homedir(),'.codex','thread_history_1.sqlite'),{readOnly:true});
   const entries=[];
   let users=0;
@@ -26,7 +46,7 @@ async function main() {
       entries.push({item,provider:'codex',timestamp:new Date(row.created_at_ms).toISOString()});
     }
   } finally {native.close()}
-  if (users!==Number(expected)) throw Error('projection changed');
+  if (users!==Number(expected)) return changed();
   const db=new DatabaseSync(path.join(home,'paseo.db'));
   const prepared=new Map();
   const sql={};
@@ -38,15 +58,16 @@ async function main() {
   const timeline=createStoredAgentTimeline({read:access,write:access});
   try {
     db.exec('PRAGMA busy_timeout=3000; PRAGMA foreign_keys=ON; BEGIN IMMEDIATE');
-    const live=JSON.parse(fs.readFileSync(file,'utf8').replace(/^\uFEFF/,''));
-    if (live.lastStatus!=='closed' || live.archivedAt || live.provider!=='codex' || live.persistence.sessionId!==threadId ||
-        sql.get('SELECT 1 FROM agent_message_queue_items WHERE recipient_id=? LIMIT 1',agentId))
-      throw Error('busy');
+    const ready = () => !sql.get('SELECT 1 FROM agent_message_queue_items WHERE recipient_id=? LIMIT 1',agentId) && eligible();
+    const rollback = () => { db.exec('ROLLBACK'); return changed(); };
+    const live=ready();
+    if (!live) return rollback();
     const scope={agentId};
     const head=await timeline.describe(scope);
     if (live.previousSessions?.length && !head?.activeSegmentStartSeq) throw Error('no segment boundary');
     const result=await timeline.reconcileProviderHistory(scope,entries,{publish:()=>{}});
     const count=sql.get("SELECT count(*) AS n FROM timeline_rows r JOIN timeline_scopes s ON r.scope_id=s.id WHERE s.agent_id=? AND s.subagent_id IS NULL AND (s.active_segment_start_seq=0 OR r.seq_start>s.active_segment_start_seq) AND r.retired_by IS NULL AND r.item_type='user_message' AND coalesce(json_extract(r.row,'$.rejected'),0)=0",agentId).n;
+    if (!ready()) return rollback();
     if (result.kind!=='appended'||count!==users){
       db.exec('ROLLBACK');
       console.log(JSON.stringify({state:count===users?result.kind:'count_mismatch',count,users}));

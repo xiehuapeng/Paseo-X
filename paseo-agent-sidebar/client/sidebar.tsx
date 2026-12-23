@@ -12,6 +12,7 @@ import { CreateSession } from "./create";
 import { quotaView } from "../shared/quota";
 import { QuotaPanel } from "./quota";
 import { ManagePanel } from "./manage";
+import { contextMenu } from "./web";
 import { SyncSummary } from "./sync";
 import type { Health } from "../shared/sync";
 import { casual, emptyProjectArchive, view, type Target } from "../shared/manage";
@@ -240,6 +241,7 @@ export function SessionSidebar({ theme, layout, active, navigation }: PluginSide
     <Pressable
       accessibilityRole="button"
       accessibilityState={folder ? { expanded } : { selected }}
+      {...contextMenu(node.kind==="agent" ? more : null)}
       onLongPress={more ?? undefined}
       onPress={() => {
         if (node.kind === "agent") navigation.openAgent(node.ref);

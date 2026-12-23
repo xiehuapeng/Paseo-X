@@ -2,7 +2,7 @@
 
 [English](#english)
 
-本指南用于 0.22.1-x.5 候选版。可直接使用 x.5 完整包，保留本机的会话数据库。
+本指南用于 0.22.1-x.6 候选版。可直接使用完整包，保留本机的会话数据库。
 
 ## 单机与升级
 
@@ -32,6 +32,27 @@
 侧栏显示上次成功检查时间，点开可查看各主机及等待写入、待重试、待核对的会话数。原客户端持有写锁时等它正常释放。后台每分钟检查一次健康状态，持续异常三次后通过 Paseo 请求通知，恢复后重新计数。监控模式下超过 5 分钟无报告视为超时。通知依赖后台在线、客户端设置与推送通道。
 
 同步器每轮写入前刷新文件并原子替换，主状态损坏时用同机 `state.last-good.json` 恢复。若主副本都损坏，保留现场，等待从同机备份恢复后重试。新安装的状态在 `~/.paseo/paseo-x/native-sync`。请勿删除状态或从另一台主机复制。
+
+<a id="codex"></a>
+## Codex 会话占用
+
+已有独立同步任务的主机应先按上文升级同步脚本。x.6 对已绑定的 Codex 会话只补入可核对的新历史，写入前后重新检查会话和队列。运行中或未确认释放的会话会延后同步，避免在同步时重启会话。
+
+在 x.6 会话导航中右键、长按会话或点击「…」，查看当前主机、会话和占用来源。只有空闲且由新版 PaseoX 启动器持有的会话才可点「释放占用」。后台任务、待审批请求或排队消息会阻止释放。原生 Codex 持有时，请在原客户端结束操作后刷新。
+
+自动释放仅适用于 Windows 上已经通过 `%LOCALAPPDATA%\PaseoSetup\codex\launch.cjs` 运行的 stdio Codex 会话。普通安装保留现有提供方配置。需要启用时，在会话所属主机的 x.6 解压目录执行以下命令。
+
+```powershell
+python -B tools/update_codex.py check
+python -B tools/update_codex.py install
+python -B tools/update_codex.py check
+```
+
+首次检查应显示 `Original launcher installed`，更新后显示 `x.6 launcher installed`。脚本核对现有启动命令及原版文件，备份 `launch.cjs` 后在同目录安装 `idle.cjs` 并更新启动器。若检测到官方默认命令或本机自定义脚本，请保留现有设置。
+
+启动器更新独立于扩展安装，无需重启 daemon。旧启动器进程继续运行，侧栏会提示其无法主动释放。下次启动的新进程在会话空闲 60 秒后自动释放占用，再次发送消息时沿用原会话 ID。若原生 Codex 已接手，请等它释放。
+
+回退时等使用新版启动器的进程正常退出，再用同一份安装包执行 `python -B tools/update_codex.py rollback`。脚本从 `%LOCALAPPDATA%\PaseoSetup\codex\backups\before-x6` 恢复原文件并移除新增的 `idle.cjs`。扩展回滚需单独执行。
 
 ## 增加设备
 
@@ -73,7 +94,7 @@ paseo host rm REGISTRATION_ID
 
 ## English
 
-Use the x.5 candidate directly. Use Windows x64, Python 3.12 and Node.js 24 or 26 with npm. Verify the archive checksum, extract it and close the selected desktop, daemon and sync workers.
+Use the 0.22.1-x.6 candidate directly. Use Windows x64, Python 3.12 and Node.js 24 or 26 with npm. Verify the archive checksum, extract it and close the selected desktop, daemon and sync workers.
 
 In the default Windows profile, `setup.cmd background enable` checks the daemon at login and every three minutes. On fresh installations, `setup.cmd background sync-on` enables native history writes and placement every minute. The user must stay signed in and the PC awake. Check tasks with `setup.cmd background status`. Before maintenance, run `setup.cmd background sync-off` and `setup.cmd background disable` for the tasks you enabled, then stop the daemon. Re-enable after upgrades.
 
@@ -85,6 +106,26 @@ Keep existing standalone services. On legacy hosts, stop Paseo-SessionSync betwe
 - Enable `setup.cmd share SERVER_ID on` on both trusted peers. The 30-second pull exchanges account digests and matching local readings. No third-party forwarding. Disconnected groups can refresh separately. Use `off` to revoke.
 - With Antigravity Desktop installed, use `setup.cmd install --antigravity` for the optional provider. Keep existing custom providers. Configure native agents separately. Preview history with `setup.cmd sync`. Adding `--apply` writes to native project assignments and Paseo history. Add `--watch` to run every minute in the foreground. Keep the original worker on migrated hosts.
 - With the daemon stopped, use `setup.cmd rollback` for the last overlay or `setup.cmd uninstall` for the original registrations. Installed files, private settings, backups, the desktop and conversation database remain in place. Pass `--home PATH` before a subcommand to select an isolated home.
+
+### Codex launcher
+
+Right-click or long-press a Codex session in the x.6 sidebar, or use its ellipsis menu. Check the host, title and owner. **释放占用** releases just that session when the updated PaseoX launcher holds it and it is idle. Running tasks, pending approvals and queued messages prevent release. If native Codex owns the lock, finish the operation there and refresh.
+
+This update applies only to Windows hosts already running stdio Codex through `%LOCALAPPDATA%\PaseoSetup\codex\launch.cjs`. Run these commands from the extracted kit on the host that owns the session.
+
+```powershell
+python -B tools/update_codex.py check
+python -B tools/update_codex.py install
+python -B tools/update_codex.py check
+```
+
+The check changes from `Original launcher installed` to `x.6 launcher installed`. The updater checks the existing provider command, saves the original launcher, installs `idle.cjs` beside it and replaces `launch.cjs`. Providers and the daemon stay unchanged. Keep default or customized providers as configured.
+
+Upgrade an existing standalone sync worker first. For linked Codex sessions, the worker appends verified history only after the runtime closes or the launcher releases the session. It rechecks the session and queue before committing.
+
+Existing launcher processes continue to run. The sidebar indicates when they cannot release a lock on request. New launcher processes release idle sessions after 60 seconds and resume the same session ID on the next message once the lock is free.
+
+To revert, wait for updated launcher processes to exit normally. Run `python -B tools/update_codex.py rollback` from the same kit. It restores the original launcher from `%LOCALAPPDATA%\PaseoSetup\codex\backups\before-x6` and removes the added helper. Overlay rollback is separate.
 
 ### Optional desktop file paste
 
