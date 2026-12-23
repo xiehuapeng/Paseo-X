@@ -30,7 +30,9 @@ export async function workspaceFile(root:string, path:string):Promise<ResultFile
   if (/^[\\/]{2}|[\0\r\n]/.test(path) || path.replace(/^[A-Za-z]:[\\/]/,"").includes(":"))
     throw Error("仅支持本机工作区内的文件");
   const target = resolve(root,path);
-  if (!inside(root,target)) throw Error("文件不在工作区内");
+  // A Windows 8.3 alias can differ from the full path returned by realpath.
+  const shortName=process.platform==="win32" && /~\d+(?:\.|[\\/]|$)/.test(target);
+  if (!inside(root,target) && !shortName) throw Error("文件不在工作区内");
   const canonical = await realpath(target);
   if (!inside(root,canonical)) throw Error("文件不在工作区内");
   const info = await stat(canonical);

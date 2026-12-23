@@ -12,7 +12,7 @@ import { chunk, preview, results } from "../shared/preview.ts";
 const runtime = process.env.PASEO_TEST_PREVIEW_RUNTIME;
 
 function fixture(t, components) {
-  const home = realpathSync(mkdtempSync(join(tmpdir(),"paseo-preview-host-")));
+  const home = realpathSync.native(mkdtempSync(join(tmpdir(),"paseo-preview-host-")));
   const root=join(home,"工作区 A"), sibling=join(home,"工作区 B"), plugin=join(home,"plugin");
   const worker=join(plugin,"worker"), agentId=randomUUID(), workspaceId="wks_0011223344556677";
   const ids={agentId,workspaceId};

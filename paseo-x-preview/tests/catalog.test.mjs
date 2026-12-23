@@ -9,7 +9,8 @@ import { pathToFileURL } from "node:url";
 import { catalog, workspaceFile, workspaceRoot } from "../server/catalog.ts";
 
 function fixture(t) {
-  const home=realpathSync(mkdtempSync(join(tmpdir(),"paseo preview-")));
+  const temp=mkdtempSync(join(tmpdir(),"paseo preview-"));
+  const home=realpathSync.native(temp);
   const root=join(home,"本地 项目");
   const workspaceId="wks_0011223344556677", agentId=randomUUID(), other=randomUUID();
   const agentDir=join(home,"agents","test");
@@ -44,7 +45,7 @@ function fixture(t) {
     writeFileSync(path,"fixture");
     return path;
   }
-  return {home,root,workspaceId,agentId,record,registry,agentFile,file,add,
+  return {home,temp,root,workspaceId,agentId,record,registry,agentFile,file,add,
     names:async()=>(await catalog(home,agentId)).files.map(f=>f.name).sort()};
 }
 
@@ -65,6 +66,15 @@ test("reassembles streamed assistant rows, escaped URLs, Windows paths and dupli
   assert.equal(entry.path,image);
   assert.equal(entry.size,7);
   assert.ok(entry.modified>0);
+});
+
+test("Windows short TEMP paths resolve to the same workspace and cannot escape it",async t=>{
+  const {temp,root,file}=fixture(t);
+  const expected=file("输出/图.png");
+  const original=join(temp,"本地 项目","输出","图.png");
+  assert.equal((await workspaceFile(root,original)).path,expected);
+  writeFileSync(join(temp,"OUTSID~1.png"),"other");
+  await assert.rejects(workspaceFile(root,join(temp,"OUTSID~1.png")));
 });
 
 test("only successful writes, edits and root assistant links from this live timeline are listed",async t=>{
