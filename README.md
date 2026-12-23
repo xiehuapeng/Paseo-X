@@ -23,6 +23,8 @@ Paseo-X 基于 [Paseo](https://github.com/getpaseo/paseo)，把不同 AI Agent �
 
 假设你在工作站上启动了一次代码审查，之后换到笔记本。打开「主机」视图，选中工作站上的原会话，就能继续跟进。每台主机保留自己的账号、工作目录和原生会话库。只有账号匹配时，两端才交换额度快照。
 
+**x.7 开发版**　从[会话文件](docs/portable.md#preview)浏览 Agent 生成的图片、视频、PDF 和 Office 文档。文件由原主机处理，已配对的兼容客户端可远程查看。下方 x.6 正式版不含这项功能。
+
 ## Windows 安装
 
 **[下载 0.22.1-x.6 正式版 · Windows x64](https://github.com/xiehuapeng/Paseo-X/releases/download/v0.22.1-x.6/Paseo-X-0.22.1-x.6-windows-x64.zip)** · [SHA-256](https://github.com/xiehuapeng/Paseo-X/releases/download/v0.22.1-x.6/Paseo-X-0.22.1-x.6-windows-x64.sha256) · [更新说明](https://github.com/xiehuapeng/Paseo-X/releases/tag/v0.22.1-x.6)

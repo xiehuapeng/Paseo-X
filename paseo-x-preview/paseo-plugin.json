@@ -1,0 +1,6 @@
+{
+  "id": "paseo-x-preview",
+  "name": "会话文件",
+  "description": "在会话中浏览生成的文件，预览图片、文档和视频。",
+  "requirements": { "paseo": ">=0.22.1" }
+}

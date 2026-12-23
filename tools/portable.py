@@ -21,9 +21,11 @@ import background
 
 SRC = Path(__file__).resolve().parents[1]
 BASE = "0.22.1"
-VERSION = BASE + "-x.6"
+VERSION = BASE + "-x.7"
 SIDE = "paseo-agent-sidebar"
 USAGE = "agy-desktop-usage"
+PREVIEW = "paseo-x-preview"
+PLUGINS = (SIDE, USAGE, PREVIEW)
 EXE_HASH = "797dc5f1d09357c85f00ffe22b1aff6360fa7f3ac55fc0873f8e873045326bc2"
 
 
@@ -115,16 +117,18 @@ def deploy(home, action, cli=None, antigravity=False):
                 else:
                     providers["agydesktop"]=last["previousProvider"]
     else:
-        if not cfg.get("pluginsEnabled") and any(v.get("enabled",True) for k,v in plugins.items() if k not in (SIDE,USAGE)):
+        if not cfg.get("pluginsEnabled") and any(v.get("enabled",True) for k,v in plugins.items() if k not in PLUGINS):
             raise ValueError("Review disabled plugins in Paseo before enabling plugin support")
         old = plugins.get(SIDE,{}).get("path")
         data = profiles.load(home, Path(old) if old else None)
         dest = root/"releases"/(VERSION+"-"+uuid.uuid4().hex[:10])
         after = {}
-        for name in (SIDE,USAGE):
+        for name in PLUGINS:
             target = dest/name
-            shutil.copytree(SRC/name,target,ignore=shutil.ignore_patterns("tests","node_modules","*.log",".*"))
+            shutil.copytree(SRC/name,target,ignore=shutil.ignore_patterns(
+                "tests","node_modules","*.log",".*","vendor","__pycache__","*.pyc","test_*.py","python-path.txt"))
             after[name] = dict(source="directory",path=str(target),enabled=True)
+        (dest/PREVIEW/"worker/python-path.txt").write_text(sys.executable,"utf8")
         for f in ("package.json","package-lock.json"):
             shutil.copy2(SRC/"tools/runtime"/f,dest/f)
         subprocess.run(["npm.cmd","ci","--ignore-scripts","--no-audit","--no-fund","--prefer-offline"],
@@ -162,7 +166,7 @@ def deploy(home, action, cli=None, antigravity=False):
     if action=="install" and not settings.exists():
         save(settings,data)
     previous = read(state,[])
-    save(root/"backups"/(uuid.uuid4().hex+".json"),dict(plugins=previous,entries={k:original.get("plugins",{}).get(k) for k in (SIDE,USAGE)},enabled=original.get("pluginsEnabled")))
+    save(root/"backups"/(uuid.uuid4().hex+".json"),dict(plugins=previous,entries={k:original.get("plugins",{}).get(k) for k in PLUGINS},enabled=original.get("pluginsEnabled")))
     save(state,history)
     try:
         save(config,cfg)
@@ -213,6 +217,7 @@ def main():
     p.add_argument("--home",type=Path,default=os.environ.get("PASEO_HOME",Path.home()/".paseo"))
     actions=p.add_subparsers(dest="action",required=True)
     actions.add_parser("upgrade-sync")
+    actions.add_parser("preview-runtime").add_argument("mode",choices=["check","install"])
     bg=actions.add_parser("background")
     bg.add_argument("mode",choices=["enable","disable","sync-on","sync-off","status"])
     sync=actions.add_parser("sync")
@@ -236,7 +241,11 @@ def main():
             cmd.add_argument("mode",choices=["on","off"])
     a=p.parse_args()
     home=a.home.resolve()
-    if a.action=="upgrade-sync":
+    if a.action=="preview-runtime":
+        result=subprocess.run([sys.executable,"-B","-X","utf8",SRC/"tools/preview_runtime.py",a.mode])
+        if result.returncode:
+            raise SystemExit(result.returncode)
+    elif a.action=="upgrade-sync":
         if home!=(Path.home()/".paseo").resolve():
             raise ValueError("Legacy sync uses the default Windows profile only")
         background.upgrade_sync(Path(os.environ["LOCALAPPDATA"])/"PaseoSetup/sync",SRC/"sync/sync.py")

@@ -2,6 +2,24 @@
 
 [English](#english)
 
+<a id="preview"></a>
+## x.7 开发版的会话文件
+
+使用 `feature/preview-x7` 分支构建的 Windows 包，按下方步骤安装。每台存放文件的主机还要在解压目录执行以下命令。请保持与安装插件时相同的 Python 环境。
+
+```powershell
+.\setup.cmd preview-runtime install
+.\setup.cmd preview-runtime check
+```
+
+首次下载约 400 MB，组件位于当前用户的 `%LOCALAPPDATA%\PaseoSetup\Paseo-X\preview-runtime`。启动后用 `paseo plugin ls` 确认 `paseo-x-preview` 正在运行。手机使用支持插件的 Paseo 客户端配对主机，无需安装转换组件。主机需要在线。
+
+点对话底部或面板菜单中的「会话文件」。图片可缩放、切换和全屏查看。视频可拖动进度、调速和全屏播放。PPT、Word、Excel 和 PDF 可翻页、打开缩略图并放大。Office 首次打开需等待转换，显示静态打印页面，字体和分页可能与原件不同。编辑或播放动画请下载原件。手机或大文件下载请按提示在定位后的文件菜单中操作。
+
+列表收录回复中可识别的本地链接、路径和已完成的写入或编辑记录，限当前工作区内仍存在的文件。仅通过命令生成且回复里没有路径的文件，可以从工作区文件树打开。Office 转换使用副本，禁用宏和文档更新。插件启动和运行期间每 6 小时清理主机 `~/.paseo/paseo-x/preview-cache` 中超过 24 小时的转换结果。回退插件保留独立预览组件。
+
+## x.6 正式版
+
 下载 [0.22.1-x.6 正式版](https://github.com/xiehuapeng/Paseo-X/releases/tag/v0.22.1-x.6) 中的 `Paseo-X-0.22.1-x.6-windows-x64.zip` 和同名 `.sha256` 文件。安装时保留本机的会话数据库。
 
 ## 单机与升级
@@ -93,6 +111,15 @@ paseo host rm REGISTRATION_ID
 停止对应的客户端、后台和同步进程。运行 `.\setup.cmd rollback` 撤回最近一次扩展安装，或 `.\setup.cmd uninstall` 恢复首次安装前的插件注册。两者保留本地文件、快照、会话数据库、主机注册及官方程序。插件路径发生外部变化时先核对配置。旧双机恢复后使用原同步计划。
 
 ## English
+
+<a id="preview-en"></a>
+### Session files in the x.7 development build
+
+Use the Windows build from `feature/preview-x7` when following the installation steps below. On each Windows host that stores files, run `.\setup.cmd preview-runtime install` and `.\setup.cmd preview-runtime check` using the Python interpreter used to install the plugin. The first download is about 400 MB. Verify that `paseo-x-preview` is running with `paseo plugin ls`. A paired phone needs a plugin-capable client and the original host online.
+
+Open **会话文件** below the chat or from the panel menu to browse images, play videos and read PDF or Office pages. Office rendering takes a moment on first open. Print layout and fonts may differ. Download the original to edit or play slide animations. On phones and for large files, follow the prompt to the file menu. The list includes recognized paths in replies and completed writes or edits within the workspace. Use the file tree for unlisted outputs. The host clears converted files older than a day at startup and every six hours. Plugin rollback keeps the separate runtime.
+
+### Stable x.6
 
 Download `Paseo-X-0.22.1-x.6-windows-x64.zip` and its `.sha256` file from the [0.22.1-x.6 release](https://github.com/xiehuapeng/Paseo-X/releases/tag/v0.22.1-x.6). Use Windows x64, Python 3.12 and Node.js 24 or 26 with npm. Verify the archive checksum, extract it and close the selected desktop, daemon and sync workers.
 

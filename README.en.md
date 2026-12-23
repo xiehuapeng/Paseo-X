@@ -23,6 +23,8 @@ The demo renders the sidebar components in an isolated web preview with sample d
 
 Start a code review on your workstation, then open the Hosts view on your laptop to follow the same session on the workstation. Each host keeps its own accounts, working directories and native session database. Hosts exchange usage snapshots only for matching accounts.
 
+**x.7 development build** — Browse [session files](docs/portable.md#preview-en) on paired clients. The original host prepares images, videos, PDFs and Office documents. The stable x.6 download below does not include previews.
+
 ## Install on Windows
 
 **[Download 0.22.1-x.6 for Windows x64](https://github.com/xiehuapeng/Paseo-X/releases/download/v0.22.1-x.6/Paseo-X-0.22.1-x.6-windows-x64.zip)** · [SHA-256](https://github.com/xiehuapeng/Paseo-X/releases/download/v0.22.1-x.6/Paseo-X-0.22.1-x.6-windows-x64.sha256) · [Release notes](https://github.com/xiehuapeng/Paseo-X/releases/tag/v0.22.1-x.6)

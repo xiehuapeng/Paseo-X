@@ -2,10 +2,10 @@ name: Windows overlay
 on:
   workflow_dispatch:
   push:
-    branches: ['feature/portable-0221']
+    branches: ['feature/portable-0221', 'feature/preview-x7']
     tags: ['v0.22.1-x.*']
   pull_request:
-    paths: ['tools/**', 'paseo-agent-sidebar/**', 'agy-desktop-usage/**', 'sync/**', 'codex/**', 'setup.cmd', '.github/workflows/windows.yml']
+    paths: ['tools/**', 'paseo-agent-sidebar/**', 'agy-desktop-usage/**', 'paseo-x-preview/**', 'sync/**', 'codex/**', 'setup.cmd', '.github/workflows/windows.yml']
 permissions:
   contents: read
 jobs:
@@ -27,6 +27,10 @@ jobs:
         working-directory: paseo-agent-sidebar
       - run: npm run typecheck
         working-directory: agy-desktop-usage
+      - name: Share the pinned SDK with the preview plugin
+        run: New-Item -ItemType Junction -Path paseo-x-preview/node_modules -Target (Resolve-Path paseo-agent-sidebar/node_modules).Path | Out-Null
+      - run: node paseo-agent-sidebar/node_modules/typescript/bin/tsc --noEmit --project paseo-x-preview
+      - run: node --test paseo-x-preview/tests/*.test.mjs
       - run: npm test
         working-directory: paseo-agent-sidebar
       - run: python -B -m unittest discover -s tools

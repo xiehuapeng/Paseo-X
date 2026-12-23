@@ -1,11 +1,12 @@
 import argparse
 import hashlib
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from portable import SIDE, deploy, read, save, routes
+from portable import SIDE, USAGE, PREVIEW, SRC, VERSION, deploy, main, read, save, routes
 from background import sync_script, upgrade_sync
 from update_codex import update
 
@@ -28,6 +29,18 @@ class Installer(unittest.TestCase):
         first = read(self.config)
         self.assertEqual(first["agents"], base["agents"])
         side = Path(first["plugins"][SIDE]["path"])
+        preview = Path(first["plugins"][PREVIEW]["path"])
+        self.assertEqual(preview, side.parent/PREVIEW)
+        self.assertTrue(first["plugins"][PREVIEW]["enabled"])
+        for file in ("paseo-plugin.json","index.client.tsx","index.server.ts","worker/office.py","worker/render.py"):
+            self.assertTrue((preview/file).is_file(), file)
+        self.assertEqual((preview/"worker/python-path.txt").read_text("utf8"),sys.executable)
+        for file in ("node_modules","tests","worker/vendor","worker/__pycache__","worker/test_render.py"):
+            self.assertFalse((preview/file).exists(), file)
+        current = read(self.home/"paseo-x/install.json")[-1]
+        self.assertEqual(current["version"], VERSION)
+        self.assertIsNone(current["before"][PREVIEW])
+        self.assertEqual(current["after"][PREVIEW], first["plugins"][PREVIEW])
         self.assertEqual(sync_script(self.home),side.parent/"sync/sync.py")
         self.assertTrue(sync_script(self.home).is_file())
         self.assertTrue((side.parent/"sync/release.py").is_file())
@@ -41,6 +54,31 @@ class Installer(unittest.TestCase):
         deploy(self.home,"uninstall")
         self.assertEqual(read(self.config),base)
         self.assertEqual(db.read_bytes(),b"untouched")
+
+    def test_upgrade_from_x6_and_restore(self):
+        plugins = {name:dict(path=str(self.home/"old"/name),source="directory",enabled=True)
+                   for name in (SIDE, USAGE)}
+        cfg = dict(version=1,pluginsEnabled=True,plugins=plugins)
+        state = self.home/"paseo-x/install.json"
+        history = [dict(version="0.22.1-x.6",after=plugins,before=dict.fromkeys(plugins),enabled=None)]
+        save(self.config,cfg)
+        save(state,history)
+        deploy(self.home,"install")
+        self.assertIn(PREVIEW, read(self.config)["plugins"])
+        deploy(self.home,"rollback")
+        self.assertEqual(read(self.config),cfg)
+        self.assertEqual(read(state),history)
+        deploy(self.home,"uninstall")
+        self.assertEqual(read(self.config),{"version":1})
+
+    def test_runtime_dispatch_is_independent(self):
+        for mode in ("check","install"):
+            args = ["portable.py","--home",str(self.home),"preview-runtime",mode]
+            with patch.object(sys,"argv",args), patch("portable.subprocess.run") as run:
+                run.return_value.returncode = 0
+                main()
+                run.assert_called_once_with([sys.executable,"-B","-X","utf8",SRC/"tools/preview_runtime.py",mode])
+        self.assertFalse(self.config.exists())
 
     def test_fresh_and_conflict(self):
         deploy(self.home,"install")
