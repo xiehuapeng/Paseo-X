@@ -1,5 +1,6 @@
 import { defineRpc, defineSettings } from "@getpaseo/plugin";
 import { z } from "zod";
+import { health } from "./sync.ts";
 
 const host = z.object({ hostId: z.string().min(1) });
 const target = host.extend({
@@ -36,7 +37,9 @@ export const archives = defineRpc({
   name:"sidebar.archives", input:host, output:z.object({rows:z.array(row)}),
 });
 export const view = defineRpc({
-  name:"sidebar.view", input:host, output:z.object({items:z.array(target.extend({bucket:marker.shape.bucket}))}),
+  name:"sidebar.view", input:host, output:z.object({
+    items:z.array(target.extend({bucket:marker.shape.bucket})), sync:health.optional(),
+  }),
 });
 export const casual = defineRpc({
   name:"sidebar.casual", input:host, output:z.object({id:z.string()}),

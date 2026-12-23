@@ -3,9 +3,11 @@ import argparse
 import copy
 import hashlib
 import json
+import msvcrt
 import os
 from pathlib import Path
 import platform
+import re
 import sys
 import shutil
 import subprocess
@@ -15,10 +17,11 @@ import uuid
 
 import profiles
 import agy_provider
+import background
 
 SRC = Path(__file__).resolve().parents[1]
 BASE = "0.22.1"
-VERSION = BASE + "-x.4"
+VERSION = BASE + "-x.5"
 SIDE = "paseo-agent-sidebar"
 USAGE = "agy-desktop-usage"
 EXE_HASH = "797dc5f1d09357c85f00ffe22b1aff6360fa7f3ac55fc0873f8e873045326bc2"
@@ -209,6 +212,9 @@ def main():
     p=argparse.ArgumentParser()
     p.add_argument("--home",type=Path,default=os.environ.get("PASEO_HOME",Path.home()/".paseo"))
     actions=p.add_subparsers(dest="action",required=True)
+    actions.add_parser("upgrade-sync")
+    bg=actions.add_parser("background")
+    bg.add_argument("mode",choices=["enable","disable","sync-on","sync-off","status"])
     sync=actions.add_parser("sync")
     sync.add_argument("--apply",action="store_true")
     sync.add_argument("--watch",action="store_true")
@@ -230,21 +236,39 @@ def main():
             cmd.add_argument("mode",choices=["on","off"])
     a=p.parse_args()
     home=a.home.resolve()
-    if a.action=="sync":
+    if a.action=="upgrade-sync":
+        if home!=(Path.home()/".paseo").resolve():
+            raise ValueError("Legacy sync uses the default Windows profile only")
+        background.upgrade_sync(Path(os.environ["LOCALAPPDATA"])/"PaseoSetup/sync",SRC/"sync/sync.py")
+        print("Worker updated. Start the existing Paseo-SessionSync task.")
+    elif a.action=="background":
+        if home!=(Path.home()/".paseo").resolve():
+            raise ValueError("Background tasks use the default Windows profile only")
+        pythonw=Path(sys.executable).with_name("pythonw.exe")
+        args=[]
+        if a.mode in ("enable","sync-on"):
+            args.append(desktop())
+            if not pythonw.is_file() or not read(home/"paseo-x/install.json",[]):
+                raise ValueError("Install Python for Windows and the overlay first")
+        subprocess.run(["powershell.exe","-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass",
+                        "-File",SRC/"tools/background.ps1",a.mode,pythonw,*args],check=True)
+        if a.mode=="sync-off":
+            directory=home/"paseo-x/native-sync"
+            report=directory/"status.json"
+            if report.exists():
+                with (directory/"worker.lock").open("a+b") as handle:
+                    msvcrt.locking(handle.fileno(),msvcrt.LK_LOCK,1)
+                    save(report,dict(read(report),watch=False))
+    elif a.action=="sync":
         desktop()
-        history=read(home/"paseo-x/install.json",[])
-        if not history:
-            raise ValueError("Install the overlay first")
-        if (Path(os.environ["LOCALAPPDATA"])/"PaseoSetup/sync/state.json").exists():
+        legacy=Path(os.environ["LOCALAPPDATA"])/"PaseoSetup/sync"
+        if home==(Path.home()/".paseo").resolve() and any((legacy/name).exists() for name in ("sync.py","state.json")):
             raise ValueError("Existing native sync detected. Keep the original worker.")
-        side=Path(history[-1]["after"][SIDE]["path"])
-        cfg=read(home/"config.json",{})
-        if not cfg.get("pluginsEnabled") or cfg.get("plugins",{}).get(SIDE)!=history[-1]["after"][SIDE]:
-            raise ValueError("Check the active overlay before syncing")
+        script=background.sync_script(home)
         state=home/"paseo-x/native-sync"
         state.mkdir(parents=True,exist_ok=True)
         flags=(["--apply"] if a.apply else [])+(["--watch"] if a.watch else [])
-        subprocess.run([sys.executable,"-B","-X","utf8",side.parent/"sync/sync.py",*flags],
+        subprocess.run([sys.executable,"-B","-X","utf8",script,*flags],
                        env=dict(os.environ,PASEO_HOME=str(home),PASEO_X_SYNC_STATE=str(state)),check=True)
     elif a.action=="check":
         cli=desktop()

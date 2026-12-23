@@ -4,6 +4,7 @@ import tempfile
 import unittest
 
 from portable import SIDE, deploy, read, save, routes
+from background import sync_script, upgrade_sync
 
 
 class Installer(unittest.TestCase):
@@ -22,6 +23,8 @@ class Installer(unittest.TestCase):
         deploy(self.home,"install")
         first = read(self.config)
         side = Path(first["plugins"][SIDE]["path"])
+        self.assertEqual(sync_script(self.home),side.parent/"sync/sync.py")
+        self.assertTrue(sync_script(self.home).is_file())
         self.assertTrue((side.parent/"node_modules/@getpaseo/client/package.json").is_file())
         self.assertNotIn("host-example",(side/"shared/project-links.ts").read_text())
         deploy(self.home,"install")
@@ -40,6 +43,15 @@ class Installer(unittest.TestCase):
         with self.assertRaises(ValueError):
             deploy(self.home,"rollback")
         self.assertEqual(read(self.config),cfg)
+        with self.assertRaises(ValueError):
+            sync_script(self.home)
+
+    def test_unknown_worker_is_not_replaced(self):
+        script = self.home/"sync.py"
+        script.write_text("# custom worker")
+        with self.assertRaises(ValueError):
+            upgrade_sync(self.home, Path(__file__))
+        self.assertEqual(script.read_text(),"# custom worker")
 
     def test_host_commands(self):
         def run(action,**opts):

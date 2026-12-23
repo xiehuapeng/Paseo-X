@@ -25,7 +25,9 @@ Paseo-X 基于 [Paseo](https://github.com/getpaseo/paseo)，把不同 AI Agent �
 
 ## Windows 安装
 
-**0.22.1-x.4 候选版**支持单机起步，之后按需添加主机。先安装 Python 3.12 和 Node.js 24 或 26（含 npm），退出 Paseo 并停止目标后台，在解压目录双击 `setup.cmd`。已有官方 Paseo 0.22.1 时只安装扩展。未安装时，入口会在 Windows x64 下载并核验固定版本的官方安装程序。
+x.5 支持退出桌面后继续同步，点开侧栏时间可查看各主机的同步状态。后台运行和通知设置见[部署指南](docs/portable.md)。
+
+**0.22.1-x.5 候选版**支持单机起步，之后按需添加主机。先安装 Python 3.12 和 Node.js 24 或 26（含 npm），退出 Paseo 并停止目标后台，在解压目录双击 `setup.cmd`。已有官方 Paseo 0.22.1 时只安装扩展。未安装时，入口会在 Windows x64 下载并核验固定版本的官方安装程序。
 
 [安装、添加主机与回滚](docs/portable.md) · [原双机稳定版 x.1](https://github.com/xiehuapeng/Paseo-X/releases/tag/v0.22.1-x.1)
 

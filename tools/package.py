@@ -21,7 +21,7 @@ def build():
             raise ValueError("Incomplete release")
         for f in z.namelist():
             p=Path(f)
-            if ("node_modules" in p.parts or p.name in {"config.json","hosts.json","state.json","server-id"}
+            if ("node_modules" in p.parts or p.name in {"config.json","hosts.json","state.json","state.last-good.json","status.json","server-id"}
                 or p.suffix in {".key",".pem",".log",".db",".sqlite",".jsonl"}):
                 raise ValueError("Private or generated file in release: "+f)
         if z.read("tools/portable.py").splitlines() != (SRC/"tools/portable.py").read_bytes().splitlines():

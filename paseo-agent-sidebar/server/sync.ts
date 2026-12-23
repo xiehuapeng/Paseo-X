@@ -1,0 +1,73 @@
+import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
+import type { PluginServerContext } from "@getpaseo/plugin/server";
+import { z } from "zod";
+import { syncMessage, warning, type Health } from "../shared/sync.ts";
+import { hosts } from "./hosts.ts";
+
+const report = z.object({
+  finished:z.number().positive(), errors:z.record(z.string(),z.unknown()),
+  healthErrors:z.record(z.string(),z.unknown()).optional(),
+  counts:z.record(z.string(),z.record(z.string(),z.number().int().nonnegative())).optional(),
+  writerBusy:z.number().int().nonnegative().optional(),
+  watch:z.boolean().optional(), lastSuccess:z.number().positive().nullish(),
+  recoveredAt:z.number().positive().nullish(),
+});
+
+export function syncDirectory(env=process.env, home=homedir()) {
+  if(env.PASEO_X_SYNC_STATE) return env.PASEO_X_SYNC_STATE;
+  const root=join(home,".paseo"), active=env.PASEO_HOME || root;
+  const legacy=env.LOCALAPPDATA && join(env.LOCALAPPDATA,"PaseoSetup","sync");
+  if(legacy && resolve(active)===resolve(root) &&
+    (existsSync(join(legacy,"state.json")) || existsSync(join(legacy,"status.json")))) return legacy;
+  return join(active,"paseo-x","native-sync");
+}
+
+export function readSync(dir=syncDirectory(), now=Date.now()/1000):
+  {health?:Health; watch?:boolean} {
+  const file=join(dir,"status.json");
+  if(!existsSync(file) && !existsSync(join(dir,"state.json"))) return {};
+  try {
+    const r=report.parse(JSON.parse(readFileSync(file,"utf8").replace(/^\uFEFF/,"")));
+    const errors=r.healthErrors??r.errors;
+    const failed=Object.keys(errors).some(k=>!k.includes(":"));
+    const status=r.watch && now-r.finished>300 ? "stale"
+      : "state" in errors ? "state" : "storage" in errors ? "storage"
+      : "host" in errors ? "host" : failed ? "partial"
+      : r.watch===undefined ? "legacy" : !r.watch ? "manual"
+      : r.recoveredAt && now-r.recoveredAt<600 ? "recovered" : "ok";
+    const health:Health={status,lastSuccess:failed ? r.lastSuccess??null : r.finished};
+    const pending={retry:0,review:0,busy:0,writerBusy:r.writerBusy??0};
+    for(const counts of Object.values(r.counts??{})) {
+      pending.retry+=counts.retry??0;
+      pending.review+=counts.review??0;
+      pending.busy+=counts.busy??0;
+    }
+    // Native writer locks are already included in the provider's busy count.
+    pending.busy=Math.max(0,pending.busy-pending.writerBusy);
+    if(Object.values(pending).some(Boolean)) health.pending=pending;
+    return {watch:r.watch===true,health};
+  } catch {
+    return {health:{status:"unreadable",lastSuccess:null}};
+  }
+}
+
+// Poll on the owning daemon, even when no sidebar is open. Never send raw errors or session IDs.
+export function syncMonitor(notifications:PluginServerContext["notifications"], dir=syncDirectory(), profile=hosts) {
+  let watching=false, failures=0, alerted=false;
+  return async () => {
+    const {health,watch}=readSync(dir);
+    if(watch!==undefined) watching=watch;
+    const status=health?.status??"unreadable";
+    if(!watching || !warning(status)) {
+      failures=0;
+      alerted=false;
+      return;
+    }
+    if(++failures<3 || alerted) return;
+    const result=await notifications.send({key:"session-sync", title:"Paseo-X 会话同步异常",
+      body:profile().label+" · "+syncMessage[status]});
+    alerted=result.status!=="rate_limited";
+  };
+}

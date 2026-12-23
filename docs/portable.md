@@ -2,7 +2,7 @@
 
 [English](#english)
 
-本指南用于 0.22.1-x.4 候选版。x.2 和 x.3 是开发里程碑，直接使用 x.4 完整包即可。此包只管理扩展，不替换会话数据库。
+本指南用于 0.22.1-x.5 候选版。可直接使用 x.5 完整包，保留本机的会话数据库。
 
 ## 单机与升级
 
@@ -12,6 +12,26 @@
 4. 运行 `.\setup.cmd check` 检查注册，启动 Paseo 后用官方 `paseo plugin ls` 确认 `paseo-agent-sidebar` 和 `agy-desktop-usage` 处于 running 状态。首次使用需要在本机登录相应 Agent。
 
 已安装 x.1 的主机保留原有 Agent 命令、桥接、同步计划和反重力提供方。安装时根据本机名称和 server ID 匹配旧路由，迁移项目关联及共享偏好。无法判断归属时停止。不要用另一台机器的配置。原 0.21.4-x.3 部署请先使用[旧版升级包](https://github.com/xiehuapeng/Paseo-X/releases/tag/v0.22.1-x.1)及[原手册](operations.zh-CN.md)。新旧共享协议不同，混合版本期间使用本机读数。
+
+## 后台与同步恢复
+
+在默认 Windows 用户配置中按需开启。每台主机分别设置，登录后运行。休眠、关机和注销期间不能提供服务。
+
+| 命令 | 作用 |
+| --- | --- |
+| `setup.cmd background enable` | 登录及每 3 分钟检查官方后台，已停止时启动。退出桌面后仍可使用，沿用本机监听、配对和中继配置 |
+| `setup.cmd background sync-on` | 新安装使用，每分钟同步原生会话。首次开启从当前时间起导入，写入历史和归类 |
+| `setup.cmd background status` | 查看任务。后台检查任务在两轮之间显示 Ready 属正常现象 |
+| `setup.cmd background sync-off` | 停止并移除新建的原生同步任务 |
+| `setup.cmd background disable` | 移除后台自动检查，保留当前服务和会话 |
+
+已有独立后台任务的主机继续使用原入口。维护、升级或卸载前先停用已开启的任务，再运行 `paseo daemon stop`。升级后按需重新启用。手机需要已配对且客户端兼容会话导航。
+
+原有 `Paseo-SessionSync` 主机沿用原任务。确认最近一轮已结束，在下轮执行前停止该任务，运行 `setup.cmd upgrade-sync` 后重新启动任务。只升级已知的原版脚本，保留原目录、筛选起点、重试和绑定。已有修改时请核对差异。回退脚本时先停止任务，再用同机 `%LOCALAPPDATA%\PaseoSetup\sync\backups\pre-x5-sync.py` 恢复该目录的 `sync.py`。扩展回滚与任务回滚分开执行。
+
+侧栏显示上次成功检查时间，点开可查看各主机及等待写入、待重试、待核对的会话数。原客户端持有写锁时等它正常释放。后台每分钟检查一次健康状态，持续异常三次后通过 Paseo 请求通知，恢复后重新计数。监控模式下超过 5 分钟无报告视为超时。通知依赖后台在线、客户端设置与推送通道。
+
+同步器每轮写入前刷新文件并原子替换，主状态损坏时用同机 `state.last-good.json` 恢复。若主副本都损坏，保留现场，等待从同机备份恢复后重试。新安装的状态在 `~/.paseo/paseo-x/native-sync`。请勿删除状态或从另一台主机复制。
 
 ## 增加设备
 
@@ -53,7 +73,11 @@ paseo host rm REGISTRATION_ID
 
 ## English
 
-Use the x.4 candidate directly. The earlier x.2 and x.3 commits are development milestones. Use Windows x64, Python 3.12 and Node.js 24 or 26 with npm. Verify the archive checksum, extract it and close the selected desktop, daemon and sync workers.
+Use the x.5 candidate directly. Use Windows x64, Python 3.12 and Node.js 24 or 26 with npm. Verify the archive checksum, extract it and close the selected desktop, daemon and sync workers.
+
+In the default Windows profile, `setup.cmd background enable` checks the daemon at login and every three minutes. On fresh installations, `setup.cmd background sync-on` enables native history writes and placement every minute. The user must stay signed in and the PC awake. Check tasks with `setup.cmd background status`. Before maintenance, run `setup.cmd background sync-off` and `setup.cmd background disable` for the tasks you enabled, then stop the daemon. Re-enable after upgrades.
+
+Keep existing standalone services. On legacy hosts, stop Paseo-SessionSync between cycles, run `setup.cmd upgrade-sync` and restart the same task. To revert the worker while stopped, restore `sync.py` from its local `backups/pre-x5-sync.py`. The worker recovers from a valid local state copy and waits if both copies are damaged. Tap the sidebar time to see pending sessions. Persistent service failures request one notification after three failed checks. Delivery depends on the daemon and client notification settings.
 
 - Double-click `setup.cmd` to bootstrap the pinned official desktop if missing. The installer verifies its SHA-256 before running. Close the app if it starts automatically, then run `setup.cmd install`. With an existing 0.22.1 installation, use `setup.cmd install` directly. Check registration with `setup.cmd check` and verify running plugins with `paseo plugin ls` after restart.
 - The x.1 migration reads local routes and project links without replacing existing provider commands or scheduled sync. Upgrade both ends for the new usage protocol. Upgrade 0.21.4 through the original x.1 kit first.

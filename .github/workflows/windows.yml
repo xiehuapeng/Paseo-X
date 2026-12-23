@@ -30,6 +30,7 @@ jobs:
       - run: npm test
         working-directory: paseo-agent-sidebar
       - run: python -B -m unittest discover -s tools
+      - run: python -B -X utf8 -m unittest discover -s sync -p test_health.py
       - run: node --test tools/test-desktop-paste.cjs
       - run: python -B tools/package.py
       - name: Validate archive checksum

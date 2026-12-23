@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import json
+import math
 import msvcrt
 import os
 import re
@@ -50,6 +51,10 @@ def reject_new(row, since):
     return None
 
 
+class ActiveWriter(RuntimeError):
+    pass
+
+
 def cli(*args):
     # Never send a native title or path through cmd.exe / shell expansion.
     programs = LOCAL / "Programs"
@@ -68,10 +73,10 @@ def cli(*args):
                programs / "Paseo-CLI/node_modules/@getpaseo/cli/bin/paseo"]
     result = subprocess.run([*cmd, *args, "--json"], capture_output=True, env=env, timeout=180,
                             creationflags=subprocess.CREATE_NO_WINDOW)
-    if result.returncode:
-        raise RuntimeError("cli")
-    data = json.loads(result.stdout)
-    if isinstance(data, dict) and data.get("error"):
+    data = None if result.returncode else json.loads(result.stdout)
+    if result.returncode or (isinstance(data, dict) and data.get("error")):
+        if args[:2] == ("agent", "import") and b"already has an active writer" in result.stderr + result.stdout:
+            raise ActiveWriter()
         raise RuntimeError("cli")
     return data
 
@@ -201,8 +206,58 @@ def label(agent,row,state,new=False):
 
 def write_json(name, data):
     tmp = HERE / (name+".tmp")
-    tmp.write_text(json.dumps(data,ensure_ascii=False,indent=2), encoding="utf8")
+    with tmp.open("w", encoding="utf8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2, allow_nan=False)
+        f.flush()
+        os.fsync(f.fileno())
     tmp.replace(HERE/name)
+
+
+class InvalidState(ValueError):
+    pass
+
+
+def read_json(name):
+    try:
+        return json.loads((HERE/name).read_text("utf-8-sig"))
+    except (FileNotFoundError, ValueError):
+        return None
+
+
+def valid_state(state):
+    return (isinstance(state, dict)
+            and type(state.get("since")) in (int, float) and math.isfinite(state["since"])
+            and isinstance(state.get("bound"), list) and all(isinstance(s, str) for s in state["bound"])
+            and isinstance(state.get("writerWait", []), list)
+            and isinstance(state.get("retry"), dict)
+            and all(type(v) in (int, float) for v in state["retry"].values())
+            and all(isinstance(state.get(k, {}), dict) for k in ("placements", "agyPlacements"))
+            and all(type(state.get(k, 0)) is int for k in ("cycles", "imported", "refreshed")))
+
+
+def save_state(state):
+    write_json("state.json", state)
+    write_json("state.last-good.json", state)
+
+
+def load_state(since, apply):
+    state = read_json("state.json")
+    backup = read_json("state.last-good.json")
+    if valid_state(state):
+        if apply and backup != state:
+            write_json("state.last-good.json", state)
+        return state, False
+    if valid_state(backup):
+        if apply:
+            write_json("state.json", backup)
+        return backup, True
+    # Resetting the cutoff or losing past bindings can silently skip or re-import threads.
+    if any((HERE / name).exists() for name in ("state.json", "state.last-good.json", "status.json")):
+        raise InvalidState("Restore a valid sync state from this host before retrying")
+    state = {"since":since if since is not None else time.time(), "bound":[], "retry":{}}
+    if apply:
+        save_state(state)
+    return state, False
 
 
 def align_acp(agent, row, stored):
@@ -392,7 +447,7 @@ def place_once(agent, row, config, apply):
     outcome = codex_placement.place(sid, kind, target)
     # Even if the user later removes the assignment, do not move this thread again.
     config.setdefault("placements", {})[sid] = {kind: target, "result": outcome}
-    write_json("state.json", config)
+    save_state(config)
     return outcome
 
 
@@ -412,13 +467,14 @@ def place_agy_once(agent, row, config, apply):
     outcome = agy_placement.place(Path.home(), row, HERE / "backups" / "agy-placement" / sid)
     if outcome == "placed":
         config.setdefault("agyPlacements", {})[sid] = row["agy_target"]
-        write_json("state.json", config)
+        save_state(config)
     return outcome
 
 
 def cycle(config, apply):
     jobs, excluded=inventory()
     current=live()
+    writer_wait=[]
     result={"started":time.time(),"apply":apply,"counts":{},"items":{},"errors":{}}
     if apply:
         # A new segment may not have received its native ID yet.
@@ -460,12 +516,19 @@ def cycle(config, apply):
                 result.setdefault("placements",{})[sid]=placement
             try:
                 state=process(row,agent,current,config,apply)
+            except ActiveWriter:
+                config["retry"][key]=time.time()+300
+                writer_wait.append(key)
+                state="busy"
             except Exception as exc:
                 state="error"
                 result["errors"][key]=type(exc).__name__
                 if apply:
                     suffix=":history" if provider=="codex" and agent and agent.get("lastStatus")=="closed" else ""
                     config["retry"][key+suffix]=time.time()+300
+            if state=="retry" and key in config.get("writerWait", []):
+                writer_wait.append(key)
+                state="busy"
             result["items"][key]=state
             counts[state]+=1
             if row.get("agy_target") and state == "matched":
@@ -477,12 +540,46 @@ def cycle(config, apply):
                 result.setdefault("placements", {})[sid] = placement
         result["counts"][provider]=dict(counts)
     result["finished"]=time.time()
+    result["writerBusy"]=len(writer_wait)
     if apply:
+        if writer_wait or "writerWait" in config:
+            config["writerWait"]=writer_wait
         for k in ["imported","refreshed"]:
             config[k]=config.get(k,0)+sum(v.get(k,0) for v in result["counts"].values())
         config["cycles"]=config.get("cycles",0)+1
-        write_json("state.json",config)
-        write_json("status.json",result)
+        save_state(config)
+    return result
+
+
+def record_status(result, watch, recovered):
+    previous = read_json("status.json")
+    if not isinstance(previous, dict):
+        previous = {}
+    failures = previous.get("consecutiveFailures")
+    # Keys containing ':' refer to one thread and have their own retry/review path.
+    errors = {key:value for key,value in result["errors"].items() if ":" not in key}
+    last = previous.get("lastSuccess", previous.get("finished") if previous.get("errors") == {} else None)
+    result.update(watch=watch, healthErrors=errors, recoveredAt=recovered or previous.get("recoveredAt"),
+                  lastSuccess=last if errors else result["finished"],
+                  consecutiveFailures=(failures+1 if type(failures) is int else 1) if errors else 0)
+    write_json("status.json", result)
+
+
+def sync_once(since, watch):
+    recovered = None
+    try:
+        config, restored = load_state(since, True)
+        if restored:
+            recovered = time.time()
+        result = cycle(config, True)
+    except Exception as exc:
+        scope = "state" if isinstance(exc, InvalidState) else "storage" if isinstance(exc, OSError) else "host"
+        result = {"finished": time.time(), "errors": {scope: type(exc).__name__}}
+        record_status(result, watch, recovered)
+        if not watch:
+            raise
+    else:
+        record_status(result, watch, recovered)
     return result
 
 
@@ -492,29 +589,27 @@ def main():
     parser.add_argument("--watch",action="store_true")
     parser.add_argument("--since",type=float)
     args=parser.parse_args()
-    state=HERE/"state.json"
-    config=json.loads(state.read_text("utf8")) if state.exists() else {
-        "since":args.since or time.time(),"bound":[],"retry":{}}
     if args.watch and not args.apply:
         parser.error("--watch requires --apply")
     if args.apply:
         handle=(HERE/"worker.lock").open("a+b")
         msvcrt.locking(handle.fileno(),msvcrt.LK_NBLCK,1)
-        if not state.exists():
-            write_json("state.json",config)
-    while True:
-        try:
-            report=cycle(config,args.apply)
-            if not args.watch:
-                print(json.dumps({"counts":report["counts"],"errors":report["errors"],
-                                  "placements":Counter(report.get("placements",{}).values()),
-                                  "seconds":round(report["finished"]-report["started"],2)}))
-                return
-        except Exception as exc:
-            if not args.watch:
-                raise
-            write_json("status.json",{"finished":time.time(),"errors":{"host":type(exc).__name__}})
-        time.sleep(INTERVAL)
+    if args.watch:
+        while True:
+            try:
+                sync_once(args.since, True)
+            except OSError:
+                # The status file may itself be unwritable. Retry without releasing the worker lock.
+                pass
+            time.sleep(INTERVAL)
+    if args.apply:
+        report=sync_once(args.since, False)
+    else:
+        config, _=load_state(args.since, False)
+        report=cycle(config, False)
+    print(json.dumps({"counts":report["counts"],"errors":report["errors"],
+                      "placements":Counter(report.get("placements",{}).values()),
+                      "seconds":round(report["finished"]-report["started"],2)}))
 
 
 if __name__=="__main__":

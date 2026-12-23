@@ -25,7 +25,9 @@ Start a code review on your workstation, then open the Hosts view on your laptop
 
 ## Install on Windows
 
-**0.22.1-x.4 is a release candidate.** Start with one PC and add hosts as needed. Install Python 3.12 and Node.js 24 or 26 with npm. Close Paseo, stop the target daemon and double-click `setup.cmd` in the extracted folder. It adds the overlay to Paseo 0.22.1 or downloads and verifies the pinned Windows x64 installer if the desktop is missing.
+With optional background tasks, x.5 keeps syncing after the desktop closes. Tap the sidebar timestamp to check each host. See the [setup guide](docs/portable.md#english).
+
+**0.22.1-x.5 is a release candidate.** Start with one PC and add hosts as needed. Install Python 3.12 and Node.js 24 or 26 with npm. Close Paseo, stop the target daemon and double-click `setup.cmd` in the extracted folder. It adds the overlay to Paseo 0.22.1 or downloads and verifies the pinned Windows x64 installer if the desktop is missing.
 
 [Installation, hosts and rollback](docs/portable.md#english) · [Original paired release x.1](https://github.com/xiehuapeng/Paseo-X/releases/tag/v0.22.1-x.1)
 

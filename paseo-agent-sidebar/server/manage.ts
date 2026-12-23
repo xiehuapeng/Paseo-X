@@ -1,4 +1,5 @@
 import {hosts,localEndpoint,endpoint} from "./hosts";
+import { readSync } from "./sync";
 import { createHash, randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { mkdirSync } from "node:fs";
@@ -75,7 +76,7 @@ async function archivedSpaces(c: Client) {
 const stored = (hostId:string)=>readShelf().filter(r=>r.hostId===hostId);
 export function listView(input:RpcInput<typeof view>) {
   return atHost(input.hostId,async()=>({items:stored(input.hostId).map(({id,hostId,kind,bucket,provider})=>
-    ({id,hostId,kind,bucket,provider}))}),{name:view.name,input});
+    ({id,hostId,kind,bucket,provider})),sync:readSync().health}),{name:view.name,input});
 }
 
 export function listArchive(input:RpcInput<typeof archives>) {

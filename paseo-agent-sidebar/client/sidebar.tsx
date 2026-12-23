@@ -12,6 +12,8 @@ import { CreateSession } from "./create";
 import { quotaView } from "../shared/quota";
 import { QuotaPanel } from "./quota";
 import { ManagePanel } from "./manage";
+import { SyncSummary } from "./sync";
+import type { Health } from "../shared/sync";
 import { casual, emptyProjectArchive, view, type Target } from "../shared/manage";
 
 const preferences = defineSettings({
@@ -25,15 +27,15 @@ const preferences = defineSettings({
 function useShelf(hosts:readonly {serverId:string;status:string}[], refresh:number) {
   const request=useRpc(view);
   const online=hosts.filter(h=>h.status==="online").map(h=>h.serverId).sort().join(",");
-  const [byHost,setByHost]=useState<Record<string,Scope[]>>({});
+  const [byHost,setByHost]=useState<Record<string,{items:Scope[];sync?:Health}>>({});
   const [errors,setErrors]=useState<Record<string,boolean>>({});
   useEffect(()=>{
     let stopped=false;
     async function read(hostId:string) {
       try {
-        const {items}=await request({hostId});
+        const result=await request({hostId});
         if (stopped) return;
-        setByHost(old=>({...old,[hostId]:items}));
+        setByHost(old=>({...old,[hostId]:result}));
         setErrors(old=>({...old,[hostId]:false}));
       } catch {
         if (!stopped) setErrors(old=>({...old,[hostId]:true}));
@@ -44,9 +46,8 @@ function useShelf(hosts:readonly {serverId:string;status:string}[], refresh:numb
     const timer=setInterval(update,90000);
     return ()=>{stopped=true;clearInterval(timer);};
   },[online,refresh]);
-  const markers=useMemo(()=>Object.values(byHost).flat(),[byHost]);
-  const error=online.split(",").some(id=>errors[id]);
-  return {markers,error};
+  const markers=useMemo(()=>Object.values(byHost).flatMap(h=>h.items),[byHost]);
+  return {markers,byHost,errors};
 }
 
 type Row = { node: TreeNode; depth: number };
@@ -163,7 +164,7 @@ export function SessionSidebar({ theme, layout, active, navigation }: PluginSide
   const archive = useSettings(emptyProjectArchive);
   const shortcuts = archive.status === "ready" ? archive.values.items : [];
   const hosts = useHosts();
-  const {markers,error}=useShelf(hosts,refresh);
+  const {markers,byHost,errors}=useShelf(hosts,refresh);
   const projects = useProjects({ groupBy: p => ({ key: p.ref.key, title: p.displayName }) });
   const workspaces = useWorkspaces({
     where: w => !w.background && !w.archivingAt,
@@ -294,8 +295,8 @@ export function SessionSidebar({ theme, layout, active, navigation }: PluginSide
       {action("共享额度","Gauge",()=>setQuota(true))}
       {action("归档、隐藏与回收站","Archive",()=>setTarget("archives"))}
     </View>
+    <SyncSummary {...{theme,layout,hosts,byHost,errors}} refresh={()=>setRefresh(x=>x+1)}/>
     {!!failure && <Pressable onPress={()=>setFailure("")}><Text style={{fontSize:size,color:c.statusDanger,padding:8}}>{failure}</Text></Pressable>}
-    {error && <Pressable onPress={()=>setRefresh(x=>x+1)}><Text style={{fontSize:size,color:c.statusWarning,padding:8}}>部分主机管理状态未刷新，点击重试</Text></Pressable>}
     <FlatList
       key={mode} data={rows} keyExtractor={item => item.node.key} renderItem={render}
       style={{ flex: 1 }} contentContainerStyle={{ paddingHorizontal: 6, paddingBottom: 16 }}

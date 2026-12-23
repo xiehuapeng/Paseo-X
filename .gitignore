@@ -16,6 +16,9 @@ __pycache__/
 *.xml
 *.local.*
 state.json
+state.last-good.json
+state*.json.tmp
+status.json.tmp
 status.json
 config.json
 *.models.json
