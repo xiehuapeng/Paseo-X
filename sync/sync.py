@@ -346,6 +346,7 @@ def process(row,agent,cycle,config,apply):
     sid,provider=row["id"],row["provider"]
     origin = provider+":"+sid
     new=not agent
+    passive = provider=="codex" and agent and agent.get("lastStatus")=="closed"
     now=time.time()
     if new:
         if origin in config["bound"]:
@@ -358,8 +359,9 @@ def process(row,agent,cycle,config,apply):
         past,queued=conversation(agent["id"],row)
         state=compare(row,past)
         if state=="pending" and agent.get("previousSessions"):
-            # Legacy whole-thread replay cannot splice different native segments.
-            state="review"
+            # A resumed ID spanning several segments cannot be replayed as a single prefix.
+            if not passive or any(p["provider"]==provider and p["sessionId"]==sid for p in agent["previousSessions"]):
+                state="review"
         if queued or not available(cycle.get(agent["id"])):
             return "busy"
     if not stable(row,now):
@@ -367,7 +369,6 @@ def process(row,agent,cycle,config,apply):
     if not apply:
         return state
     if state in {"pending","discover"}:
-        passive = provider=="codex" and agent and agent.get("lastStatus")=="closed"
         retry_key=origin+(":history" if passive else "")
         if config["retry"].get(retry_key,0)>now:
             return "retry"

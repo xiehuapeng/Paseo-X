@@ -88,6 +88,27 @@ class WorkerHealth(unittest.TestCase):
         self.assertEqual(error["healthErrors"], error["errors"])
         self.assertEqual(error["lastSuccess"], 1)
 
+    def test_only_a_closed_single_codex_segment_is_eligible_for_increment(self):
+        row = dict(id="new", provider="codex", updated=51, ready=True, users=["one","two"])
+        previous = dict(provider="dsh",sessionId="old")
+        agent = dict(id="a",lastStatus="closed",previousSessions=[previous])
+        live = {"a":{"status":"closed"}}
+        def state():
+            return sync.process(row,agent,live,{},False)
+        with patch.object(sync,"conversation",return_value=(["one"],False)):
+            self.assertEqual(state(),"pending")
+            agent["lastStatus"]="idle"
+            self.assertEqual(state(),"review")
+            agent["lastStatus"]="closed"
+            agent["previousSessions"].append(dict(provider="codex",sessionId="new"))
+            self.assertEqual(state(),"review")
+            agent["previousSessions"]=[previous]
+            row["provider"]="agydesktop"
+            self.assertEqual(state(),"review")
+        row["provider"]="codex"
+        with patch.object(sync,"conversation",return_value=(["different"],False)):
+            self.assertEqual(state(),"review")
+
     def test_active_writer_waits_without_reimporting(self):
         row = dict(id="sample", provider="codex", created=50, updated=51, ready=True,
                    title="Session report", users=["Summarize the week"], project="Work", cwd=str(sync.HOME))

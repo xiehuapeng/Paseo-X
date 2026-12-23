@@ -49,8 +49,9 @@ class Installer(unittest.TestCase):
     def test_unknown_worker_is_not_replaced(self):
         script = self.home/"sync.py"
         script.write_text("# custom worker")
+        (self.home/"codex-history.cjs").write_text("# custom reader")
         with self.assertRaises(ValueError):
-            upgrade_sync(self.home, Path(__file__))
+            upgrade_sync(self.home, Path(__file__).resolve().parents[1]/"sync/sync.py")
         self.assertEqual(script.read_text(),"# custom worker")
 
     def test_host_commands(self):

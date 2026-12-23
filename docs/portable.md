@@ -27,7 +27,7 @@
 
 已有独立后台任务的主机继续使用原入口。维护、升级或卸载前先停用已开启的任务，再运行 `paseo daemon stop`。升级后按需重新启用。手机需要已配对且客户端兼容会话导航。
 
-原有 `Paseo-SessionSync` 主机沿用原任务。确认最近一轮已结束，在下轮执行前停止该任务，运行 `setup.cmd upgrade-sync` 后重新启动任务。只升级已知的原版脚本，保留原目录、筛选起点、重试和绑定。已有修改时请核对差异。回退脚本时先停止任务，再用同机 `%LOCALAPPDATA%\PaseoSetup\sync\backups\pre-x5-sync.py` 恢复该目录的 `sync.py`。扩展回滚与任务回滚分开执行。
+原有 `Paseo-SessionSync` 主机沿用原任务。确认最近一轮已结束，在下轮执行前停止该任务，运行 `setup.cmd upgrade-sync` 后重新启动任务。只升级已知的原版脚本，保留原目录、筛选起点、重试和绑定。已有修改时请核对差异。回退脚本时先停止任务，再从同机 `%LOCALAPPDATA%\PaseoSetup\sync\backups\before-*` 对应版本恢复 `sync.py` 和 `codex-history.cjs`。扩展回滚与任务回滚分开执行。
 
 侧栏显示上次成功检查时间，点开可查看各主机及等待写入、待重试、待核对的会话数。原客户端持有写锁时等它正常释放。后台每分钟检查一次健康状态，持续异常三次后通过 Paseo 请求通知，恢复后重新计数。监控模式下超过 5 分钟无报告视为超时。通知依赖后台在线、客户端设置与推送通道。
 
@@ -77,7 +77,7 @@ Use the x.5 candidate directly. Use Windows x64, Python 3.12 and Node.js 24 or 2
 
 In the default Windows profile, `setup.cmd background enable` checks the daemon at login and every three minutes. On fresh installations, `setup.cmd background sync-on` enables native history writes and placement every minute. The user must stay signed in and the PC awake. Check tasks with `setup.cmd background status`. Before maintenance, run `setup.cmd background sync-off` and `setup.cmd background disable` for the tasks you enabled, then stop the daemon. Re-enable after upgrades.
 
-Keep existing standalone services. On legacy hosts, stop Paseo-SessionSync between cycles, run `setup.cmd upgrade-sync` and restart the same task. To revert the worker while stopped, restore `sync.py` from its local `backups/pre-x5-sync.py`. The worker recovers from a valid local state copy and waits if both copies are damaged. Tap the sidebar time to see pending sessions. Persistent service failures request one notification after three failed checks. Delivery depends on the daemon and client notification settings.
+Keep existing standalone services. On legacy hosts, stop Paseo-SessionSync between cycles, run `setup.cmd upgrade-sync` and restart the same task. To revert the worker while stopped, restore `sync.py` and `codex-history.cjs` from the corresponding local `backups/before-*` directories. The worker recovers from a valid local state copy and waits if both copies are damaged. Tap the sidebar time to see pending sessions. Persistent service failures request one notification after three failed checks. Delivery depends on the daemon and client notification settings.
 
 - Double-click `setup.cmd` to bootstrap the pinned official desktop if missing. The installer verifies its SHA-256 before running. Close the app if it starts automatically, then run `setup.cmd install`. With an existing 0.22.1 installation, use `setup.cmd install` directly. Check registration with `setup.cmd check` and verify running plugins with `paseo plugin ls` after restart.
 - The x.1 migration reads local routes and project links without replacing existing provider commands or scheduled sync. Upgrade both ends for the new usage protocol. Upgrade 0.21.4 through the original x.1 kit first.

@@ -39,15 +39,17 @@ async function main() {
   try {
     db.exec('PRAGMA busy_timeout=3000; PRAGMA foreign_keys=ON; BEGIN IMMEDIATE');
     const live=JSON.parse(fs.readFileSync(file,'utf8').replace(/^\uFEFF/,''));
-    if (live.lastStatus!=='closed' || live.archivedAt || live.persistence.sessionId!==threadId ||
+    if (live.lastStatus!=='closed' || live.archivedAt || live.provider!=='codex' || live.persistence.sessionId!==threadId ||
         sql.get('SELECT 1 FROM agent_message_queue_items WHERE recipient_id=? LIMIT 1',agentId))
       throw Error('busy');
     const scope={agentId};
+    const head=await timeline.describe(scope);
+    if (live.previousSessions?.length && !head?.activeSegmentStartSeq) throw Error('no segment boundary');
     const result=await timeline.reconcileProviderHistory(scope,entries,{publish:()=>{}});
-    const count=sql.get("SELECT count(*) AS n FROM timeline_rows r JOIN timeline_scopes s ON r.scope_id=s.id WHERE s.agent_id=? AND s.subagent_id IS NULL AND r.retired_by IS NULL AND r.item_type='user_message' AND coalesce(json_extract(r.row,'$.rejected'),0)=0",agentId).n;
+    const count=sql.get("SELECT count(*) AS n FROM timeline_rows r JOIN timeline_scopes s ON r.scope_id=s.id WHERE s.agent_id=? AND s.subagent_id IS NULL AND (s.active_segment_start_seq=0 OR r.seq_start>s.active_segment_start_seq) AND r.retired_by IS NULL AND r.item_type='user_message' AND coalesce(json_extract(r.row,'$.rejected'),0)=0",agentId).n;
     if (result.kind!=='appended'||count!==users){
       db.exec('ROLLBACK');
-      console.log(JSON.stringify({state:result.kind,count,users}));
+      console.log(JSON.stringify({state:count===users?result.kind:'count_mismatch',count,users}));
       return;
     }
     db.exec('COMMIT');

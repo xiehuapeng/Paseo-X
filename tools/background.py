@@ -46,31 +46,44 @@ def run_sync(home):
     runpy.run_path(str(script), run_name="__main__")
 
 
+def replace_worker_file(target, incoming):
+    tmp = target.with_suffix(target.suffix + ".next")
+    with tmp.open("wb") as f:
+        f.write(incoming)
+        f.flush()
+        os.fsync(f.fileno())
+    tmp.replace(target)
+
+
 def upgrade_sync(directory, source):
     """Upgrade the known Windows worker in place, leaving its task and state untouched."""
-    script = directory/"sync.py"
-    original = script.read_bytes()
-    incoming = source.read_bytes()
-    if original == incoming:
-        return
-    if hashlib.sha256(original.replace(b"\r\n", b"\n")).hexdigest() != (
-        "fff4123fbcc288d3977c1d4426018eb7ba2d1d52ec8dbae9c7e36a405f1d06cc"
-    ):
-        raise ValueError("Unknown native sync script. Check local changes before upgrading.")
+    scripts = {
+        "codex-history.cjs": {"271ebc78d011e71d169a2f4601e33fbad8b6e1767174591c8470499cd6ef816c"},
+        "sync.py": {"fff4123fbcc288d3977c1d4426018eb7ba2d1d52ec8dbae9c7e36a405f1d06cc",
+                    "5a55e152cada93d5db7c38434a1a952c1f802a5d39e80c7d7fd82e987c493577"},
+    }
     with (directory/"worker.lock").open("a+b") as handle:
         msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-        backup = directory/"backups"/"pre-x5-sync.py"
-        backup.parent.mkdir(exist_ok=True)
-        if not backup.exists():
-            backup.write_bytes(original)
-        if backup.read_bytes() != original:
-            raise ValueError("Check the existing worker backup")
-        tmp = script.with_suffix(".py.next")
-        with tmp.open("wb") as f:
-            f.write(incoming)
-            f.flush()
-            os.fsync(f.fileno())
-        tmp.replace(script)
+        updates = []
+        for name, supported in scripts.items():
+            target = directory/name
+            incoming = source.with_name(name).read_bytes()
+            original = target.read_bytes()
+            if original == incoming:
+                continue
+            digest = hashlib.sha256(original.replace(b"\r\n", b"\n")).hexdigest()
+            if digest not in supported:
+                raise ValueError("Unknown native sync script. Check local changes before upgrading.")
+            backup = directory/"backups"/("before-"+digest[:12])/name
+            backup.parent.mkdir(parents=True, exist_ok=True)
+            if not backup.exists():
+                backup.write_bytes(original)
+            if backup.read_bytes()!=original:
+                raise ValueError("Check the existing worker backup")
+            updates.append((target,incoming))
+        # Upgrade the segment-aware reader before enabling the new worker path.
+        for target,incoming in updates:
+            replace_worker_file(target,incoming)
 
 
 if __name__ == "__main__":

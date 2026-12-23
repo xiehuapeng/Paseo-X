@@ -42,6 +42,14 @@ async function main() {
     provider,
   });
   assert.deepEqual(plan(providerPromptText, first.id), {kind:'append', entries:[provider[2]]});
+  const switched = {
+    activeSegmentStartSeq:19,
+    rows:[{seqStart:1,item:{type:'user_message',text:'old'}},{...rows[0],seqStart:20}],
+    prompts:[{seqStart:1,submitted:false,messageId:'prior'},{...prompts[0],seqStart:20}],
+    provider,
+  };
+  assert.deepEqual(planProviderHistory(switched), {kind:'append',entries:[provider[2]]});
+  assert.equal(planProviderHistory({...switched,activeSegmentStartSeq:0}).kind,'diverged');
   for (const [text, id] of [
     [body + attachment, first.id],
     [providerPromptText, 'different-id'],
