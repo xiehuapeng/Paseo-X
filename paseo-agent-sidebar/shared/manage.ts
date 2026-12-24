@@ -1,6 +1,6 @@
 import { defineRpc, defineSettings } from "@getpaseo/plugin";
 import { z } from "zod";
-import { health } from "./sync.ts";
+import { codexChecks, health } from "./sync.ts";
 
 const host = z.object({ hostId: z.string().min(1) });
 const target = host.extend({
@@ -17,7 +17,9 @@ export const marker = target.extend({
   name: z.string(), due: z.string().optional(), held: z.boolean().optional(),
 });
 export type Marker = z.infer<typeof marker>;
-const row = marker.extend({bucket:z.enum(["hidden","archive","trash","native"])});
+const row = marker.extend({
+  bucket:z.enum(["hidden","archive","trash","native"]), source:z.literal("codex").optional(),
+});
 export const manage = defineRpc({
   name: "sidebar.manage",
   input: target.extend({
@@ -38,7 +40,7 @@ export const archives = defineRpc({
 });
 export const view = defineRpc({
   name:"sidebar.view", input:host, output:z.object({
-    items:z.array(target.extend({bucket:marker.shape.bucket})), sync:health.optional(),
+    items:z.array(target.extend({bucket:marker.shape.bucket})), sync:health.optional(), codexChecks:codexChecks.optional(),
   }),
 });
 export const casual = defineRpc({

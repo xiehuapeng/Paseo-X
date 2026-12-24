@@ -1,9 +1,11 @@
 import json
+import os
 import sqlite3
 import tempfile
 import unittest
 from contextlib import closing
 from pathlib import Path
+from unittest.mock import patch
 
 import codex_reader
 import sync
@@ -37,12 +39,13 @@ class CodexReader(unittest.TestCase):
         """, (str(self.path), str(self.root)))
         self.update("queue_1.sqlite", "CREATE TABLE queued_items (thread_id)")
         self.update("thread_history_1.sqlite", """
-            CREATE TABLE thread_items (thread_id,item_type,item_json,rollout_ordinal);
-            CREATE TABLE thread_turns (thread_id,status,rollout_end_ordinal,rollout_ordinal);
+            CREATE TABLE thread_items (thread_id,item_type,item_json,rollout_ordinal,turn_id,item_id);
+            CREATE TABLE thread_turns (thread_id,status,rollout_end_ordinal,rollout_ordinal,turn_id,final_agent_item_id);
             CREATE TABLE thread_history_projection_state (thread_id,next_rollout_ordinal,next_rollout_byte_offset);
-            INSERT INTO thread_turns VALUES ('s','completed',9,1);
+            INSERT INTO thread_turns VALUES ('s','completed',9,1,'turn','answer');
             INSERT INTO thread_history_projection_state VALUES ('s',10,3);
-            INSERT INTO thread_items VALUES ('s','agentMessage','{}',2);
+            INSERT INTO thread_items VALUES ('s','agentMessage','{"id":"question","text":"async"}',2,'turn','question');
+            INSERT INTO thread_items VALUES ('s','agentMessage','{"id":"answer","text":"done"}',8,'turn','answer');
         """)
         self.message("Write", 5)
         self.message("Read", 1)
@@ -63,17 +66,109 @@ class CodexReader(unittest.TestCase):
 
     def message(self, text, ordinal, client="desktop"):
         item = {"clientId": client, "content": [{"type": "text", "text": text}]}
-        self.update("thread_history_1.sqlite", "INSERT INTO thread_items VALUES ('s','userMessage',?,?)",
+        self.update("thread_history_1.sqlite", "INSERT INTO thread_items VALUES ('s','userMessage',?,?,'turn',NULL)",
                     (json.dumps(item), ordinal))
 
     def test_order_and_cutoff(self):
         entry, = codex_reader.scan(set(), 1000.5)
         self.assertEqual(entry["users"], ["Read", "Write"])
+        self.assertEqual(entry["finals"], [(2,"answer","done")])
         self.assertTrue(entry["ready"])
         self.assertEqual(entry["project"], "Native")
         self.assertEqual(entry["title"], "Title")
         self.assertFalse(codex_reader.scan(set(), 1000.6))
         self.assertEqual(codex_reader.scan({"s"}, 1000.6), [entry])
+
+    def archive_fixture(self):
+        (self.root/"sync").mkdir()
+        self.enterContext(patch.multiple(sync, HOME=self.root, HERE=self.root/"sync",
+                                         READERS={"codex":codex_reader}))
+        self.enterContext(patch.object(sync, "live", return_value={"a":{"status":"closed"}}))
+        self.enterContext(patch.object(sync, "cli", side_effect=AssertionError("unexpected CLI operation")))
+        os.utime(self.path, (2000,2000))
+        agent = dict(id="a", provider="codex", persistence={"sessionId":"s"}, cwd=str(self.root),
+                     lastStatus="closed", labels={"nativeProject":"Native","nativeSync":"matched"})
+        folder = self.root/"agents"
+        folder.mkdir()
+        (folder/"a.json").write_text(json.dumps(agent),"utf8")
+        self.update("state_5.sqlite","UPDATE threads SET archived=1,archived_at=3000")
+        self.update("paseo.db", """
+            CREATE TABLE timeline_scopes(id,agent_id,subagent_id);
+            CREATE TABLE timeline_rows(scope_id,seq_start,retired_by,item_type,row);
+            CREATE TABLE timeline_text(scope_id,seq_start,seq,text_json);
+            CREATE TABLE agent_message_queue_items(recipient_id);
+            INSERT INTO timeline_scopes VALUES(1,'a',NULL);
+            INSERT INTO timeline_rows VALUES
+              (1,1,NULL,'user_message','{"item":{"text":"Read"}}'),
+              (1,2,NULL,'assistant_message','{"item":{"messageId":"question","text":"async"}}'),
+              (1,3,NULL,'user_message','{"item":{"text":"Write"}}'),
+              (1,4,NULL,'assistant_message','{"item":{"messageId":"answer","text":""}}');
+            INSERT INTO timeline_text VALUES (1,4,2,'"ne"'),(1,4,1,'"do"');
+        """)
+        return agent
+
+    def test_archive_only_verified_binding_and_restore(self):
+        agent=self.archive_fixture()
+        self.assertFalse(codex_reader.scan({},0))
+        self.assertFalse(codex_reader.scan({"s":dict(agent,persistence={"sessionId":"other"})},0))
+        def cycle():
+            report=sync.sync_once(0,True)
+            self.assertFalse(report["errors"])
+            return report["codexChecks"],sync.read_json("state.json").get("codexArchives",{})
+        checks,archives=cycle()
+        self.assertEqual(checks,{"a":"matched"})
+        self.assertEqual(archives["a"]["threadId"],"s")
+        self.assertEqual(cycle(),(checks,archives))
+        self.update("state_5.sqlite","UPDATE threads SET archived_at=NULL")
+        self.assertEqual(cycle(),({},archives))
+        self.update("state_5.sqlite","UPDATE threads SET archived=0")
+        self.assertEqual(cycle(),(checks,{}))
+        self.path.unlink()
+        self.assertEqual(cycle(),({},{}))
+
+    def test_progress_after_final_does_not_replace_it(self):
+        self.archive_fixture()
+        self.update("paseo.db", """INSERT INTO timeline_rows VALUES
+            (1,5,NULL,'assistant_message','{"item":{"messageId":"later","text":"progress"}}')""")
+        row, = codex_reader.scan(sync.inventory()[0]["codex"],0)
+        self.assertEqual(sync.check_history("a",row)[0],"matched")
+        self.update("paseo.db", """UPDATE timeline_text SET text_json='"nx"' WHERE seq=2""")
+        self.assertEqual(sync.check_history("a",row)[0],"review")
+
+    def test_manual_shelf_is_never_overwritten(self):
+        self.archive_fixture()
+        shelf=self.root/"sidebar-state-v2.json"
+        for bucket in ("hidden","archive","trash"):
+            saved=json.dumps([dict(kind="agent",id="a",bucket=bucket)])
+            shelf.write_text(saved,"utf8")
+            self.assertEqual(sync.sync_once(0,True)["codexChecks"],{})
+            self.assertFalse(sync.read_json("state.json").get("codexArchives"))
+            self.assertEqual(shelf.read_text("utf8"),saved)
+
+    def test_wrong_reply_missing_answer_and_queue_block_archive(self):
+        self.archive_fixture()
+        self.update("paseo.db", """UPDATE timeline_text SET text_json='"nx"' WHERE seq=2""")
+        self.enterContext(patch.object(sync,"label",return_value=True))
+        self.assertEqual(sync.sync_once(0,True)["codexChecks"],{"a":"review"})
+        self.update("paseo.db","UPDATE timeline_rows SET retired_by=5 WHERE seq_start=4")
+        with patch.object(sync,"codex_increment",return_value="diverged") as append:
+            self.assertEqual(sync.sync_once(0,True)["codexChecks"],{"a":"review"})
+            append.assert_called_once()
+        self.update("paseo.db","INSERT INTO agent_message_queue_items VALUES ('a')")
+        self.assertEqual(sync.sync_once(0,True)["codexChecks"],{"a":"busy"})
+        self.assertFalse(sync.read_json("state.json").get("codexArchives"))
+
+    def test_stored_idle_must_predate_daemon_and_have_no_writer(self):
+        agent=self.archive_fixture()
+        agent.update(lastStatus="idle",updatedAt="2026-12-22T10:00:00Z")
+        status=dict(status="idle")
+        with patch.object(sync,"cli",return_value={"startedAt":"2026-12-23T10:00:00Z"}):
+            self.assertEqual(sync.history_owner(agent,"s",status),"stored:"+agent["updatedAt"])
+            self.assertIsNone(sync.history_owner(dict(agent,updatedAt="2026-12-23T10:00:01Z"),"s",status))
+            self.assertIsNone(sync.history_owner(dict(agent,resumeOnStartup=True),"s",status))
+            (self.root/"thread-writer-locks").mkdir()
+            (self.root/"thread-writer-locks/s.lock").touch()
+            self.assertIsNone(sync.history_owner(agent,"s",status))
 
     def test_no_archive_cli_child_or_automation(self):
         for assignment in ("archived=1", "archived_at=1002", "source='exec'", "source='cli'",
@@ -176,7 +271,7 @@ class CodexReader(unittest.TestCase):
         self.assertEqual(sync.place_once(jobs["s"],row,config,True),"handled")
 
     def test_busy_stale_or_queued(self):
-        self.update("thread_history_1.sqlite", "INSERT INTO thread_turns VALUES ('s','inProgress',NULL,10)")
+        self.update("thread_history_1.sqlite", "INSERT INTO thread_turns VALUES ('s','inProgress',NULL,10,'next',NULL)")
         self.assertFalse(codex_reader.scan(set(), 0)[0]["ready"])
         self.update("thread_history_1.sqlite", "DELETE FROM thread_turns WHERE rollout_ordinal=10")
         self.path.write_bytes(b"{}\n{}\n")
@@ -216,7 +311,7 @@ class CodexReader(unittest.TestCase):
         prompt = body + "\n" + extra
         native = {"id":"turn3", "content":[{"type":"text","text":body},
                   {"type":"localImage","path":str(image)}, {"type":"text","text":extra}]}
-        self.update("thread_history_1.sqlite", "INSERT INTO thread_items VALUES ('s','userMessage',?,7)",
+        self.update("thread_history_1.sqlite", "INSERT INTO thread_items VALUES ('s','userMessage',?,7,'turn',NULL)",
                     (json.dumps(native),))
         self.update("paseo.db", """
             CREATE TABLE timeline_scopes(id, agent_id, subagent_id);

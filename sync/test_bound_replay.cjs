@@ -26,23 +26,29 @@ async function test(root) {
   const save = changes => fs.writeFileSync(file, JSON.stringify({...agent,...changes}));
   save();
   const native = new DatabaseSync(path.join(codex, 'thread_history_1.sqlite'));
-  try {
-    native.exec('CREATE TABLE thread_items(thread_id TEXT, rollout_ordinal INTEGER, item_json TEXT, created_at_ms INTEGER)');
-    const insert = native.prepare('INSERT INTO thread_items VALUES(?,?,?,?)');
-    [
-      {type:'userMessage', id:'u1', content:[{type:'text', text:'first'}]},
-      {type:'agentMessage', id:'a1', text:'old answer', phase:'final_answer'},
-      {type:'userMessage', id:'u2', content:[{type:'text', text:'next'}]},
-      {type:'agentMessage', id:'a2', text:'new answer', phase:'final_answer'},
-    ].forEach((item,i) => insert.run(threadId, i, JSON.stringify(item), 1700000000000+i));
-  } finally { native.close(); }
+  native.exec(`CREATE TABLE thread_items(thread_id,turn_id,item_id,rollout_ordinal,item_json,created_at_ms);
+               CREATE TABLE thread_turns(thread_id,turn_id,status,final_agent_item_id,rollout_ordinal)`);
+  const insert = native.prepare('INSERT INTO thread_items VALUES(?,?,?,?,?,?)');
+  let ordinal=0;
+  function turn(n,question,answer) {
+    const id='t'+n;
+    native.prepare('INSERT INTO thread_turns VALUES(?,?,?,?,?)').run(threadId,id,'completed','a'+n,ordinal);
+    const items=[
+      {type:'userMessage',id:'u'+n,content:[{type:'text',text:question}]},
+      {type:'agentMessage',id:'a'+n,text:answer},
+    ];
+    for (const item of items) insert.run(threadId,id,item.id,++ordinal,JSON.stringify(item),1700000000000+ordinal);
+  }
+  turn(1,'first','old answer');
+  turn(2,'next','new answer');
 
   const store = openDaemonDatabase({path:path.join(home,'paseo.db'),
     modules:[timelineSchema,agentMessageQueueSchema],logger:console});
   const timeline = createStoredAgentTimeline(store);
+  let expected=2;
   function replay(...owner) {
     const stdout = execFileSync(process.execPath, ['--disable-warning=ExperimentalWarning',
-      path.join(__dirname, 'codex-history.cjs'), server, file, agentId, threadId, '2', home, ...owner], {
+      path.join(__dirname, 'codex-history.cjs'), server, file, agentId, threadId, String(expected), home, ...owner], {
       cwd:root, windowsHide:true, encoding:'utf8',
       env:{...process.env, HOME:root, USERPROFILE:root, PASEO_HOME:home, CODEX_HOME:codex},
     });
@@ -69,13 +75,25 @@ async function test(root) {
     console.log('Bound Codex replay OK: rejection and retry preserved, one full turn appended, repeat unchanged');
 
     await timeline.create(scope,seed);
-    const original = await timeline.readRows(scope);
     const parked = () => replay(String(process.pid));
     const changed = {state:'changed'};
     const marker = path.join(home,'paseo-x','idle',threadId+'.json');
     const park = changes => fs.writeFileSync(marker, JSON.stringify({pid:0, parked:true,
       wrapperPid:process.pid, agentId, threadId, ...changes}));
     fs.mkdirSync(path.dirname(marker),{recursive:true});
+    const updatedAt='2026-12-23T09:59:24.880Z';
+    save({lastStatus:'idle',updatedAt});
+    const stored=()=>replay('stored:'+updatedAt);
+    const lock=path.join(codex,'thread-writer-locks',threadId+'.lock');
+    fs.mkdirSync(path.dirname(lock));
+    fs.writeFileSync(lock,'');
+    assert.deepEqual(stored(),changed);
+    fs.unlinkSync(lock);
+    assert.deepEqual(replay('stored:earlier'),changed);
+    assert.equal(stored().state,'appended');
+    assert.equal(stored().state,'unchanged');
+    await timeline.create(scope,seed);
+    const original = await timeline.readRows(scope);
     save({lastStatus:'idle'});
     assert.deepEqual(replay(), changed);
     assert.deepEqual(parked(), changed);
@@ -108,7 +126,94 @@ async function test(root) {
     assert.deepEqual(parked(),{state:'unchanged',count:2,users:2});
     assert.deepEqual((await timeline.readRows(scope)).map(r=>r.item.text),after.map(r=>r.item.text));
     console.log('Parked Codex replay OK: owner and agent changes rejected, late queue rolled back, retry idempotent');
+
+    save();
+    const next={item:{type:'user_message',text:'next',messageId:'u2'}};
+    const assistant=(messageId,text)=>({item:{type:'assistant_message',text,messageId}});
+    const first=seed.entries.slice(0,2);
+    const partial=[...first,assistant('a1','\n\n---\n\nold answer'),next];
+    const reset=entries=>timeline.create(scope,{entries});
+    const unchanged=async(state='diverged')=>{
+      const rows=await timeline.readRows(scope);
+      assert.equal(replay().state,state);
+      assert.deepEqual(await timeline.readRows(scope),rows);
+    };
+    await reset(partial);
+    assert.equal(replay().state,'appended');
+    assert.equal((await timeline.readRows(scope)).at(-1).item.text,'new answer');
+    await unchanged('unchanged');
+    await reset([...partial,assistant('a2','different answer')]);
+    await unchanged();
+    await reset([...partial,assistant('other','new answer')]);
+    await unchanged();
+    await reset([...partial.slice(0,-1),{item:{...next.item,text:'other'}}]);
+    await unchanged();
+    await reset([...first,next]);
+    await unchanged();
+    await reset([...partial,{item:{type:'user_message',text:'failed'},rejected:true}]);
+    await unchanged();
+    console.log('Final answer replay OK: divider supported, conflicts, middle gaps and rejected tail blocked');
+
+    const previous={provider:'claude',sessionId:'old'};
+    save({previousSessions:[previous]});
+    await reset([{provider:'claude',item:{type:'user_message',text:'earlier',messageId:'other'}}]);
+    await unchanged('changed');
+    const context={includedItems:1,truncated:false,charCount:1,budgetChars:200};
+    const intent=await timeline.beginProviderSwitch(scope,{
+      messageId:'switch',fromProvider:'claude',fromPersistence:previous,toProvider:'codex',
+      toConfig:{},targetPersistence:null,context,
+    });
+    await timeline.commitProviderSwitch(scope,intent.id,{markerEntry:{provider:'codex',item:{
+      type:'provider_switch',fromProvider:'claude',toProvider:'codex',
+      fromSessionId:previous.sessionId,toSessionId:null,context,
+    }}});
+    await unchanged('changed');
+    await timeline.completeProviderSwitch(scope,intent.id);
+    await timeline.append(scope,[{provider:'codex',providerPromptText:'first',providerMessageId:'u1',
+      item:{type:'user_message',messageId:'sent',clientMessageId:'sent',text:'shown'}}]);
+    const old=await timeline.readRows(scope);
+    assert.equal(replay().state,'appended');
+    assert.deepEqual((await timeline.readRows(scope)).slice(0,old.length),old);
+    await unchanged('unchanged');
+    save();
+    console.log('Provider switch replay OK: boundary required, open switch blocked, rendered prompt matched');
+
+    insert.run(threadId,'t2','early',2.5,JSON.stringify({
+      type:'agentMessage',id:'early',text:'progress',phase:'commentary',
+    }),1700000000002);
+    await reset([...partial.slice(0,-1),assistant('early','progress'),next]);
+    assert.equal(replay().state,'appended');
+    await unchanged('unchanged');
+    await reset([...partial.slice(0,-1),assistant('unknown','progress'),next]);
+    await unchanged();
+
+    insert.run(threadId,'t2','c2',3.5,JSON.stringify({
+      type:'agentMessage',id:'c2',text:'new answer',phase:'commentary',
+    }),1700000000003);
+    turn(3,'third','three');
+    turn(4,'fourth','four');
+    expected=4;
+    const prefix=[...partial,assistant('c2','new answer')];
+    await reset(prefix);
+    assert.equal(replay().state,'appended');
+    assert.deepEqual((await timeline.readRows(scope)).slice(prefix.length).map(r=>r.item.messageId),
+      ['a2','u3','a3','u4','a4']);
+    await unchanged('unchanged');
+    await reset([...partial,assistant('a2','other')]);
+    await unchanged();
+    await reset(prefix);
+    save({archivedAt:'2026-12-23T00:00:00Z'});
+    await unchanged('changed');
+    save();
+    native.exec("UPDATE thread_turns SET status='inProgress' WHERE turn_id='t4'");
+    await unchanged('changed');
+    native.exec("UPDATE thread_turns SET status='completed' WHERE turn_id='t4'");
+    native.prepare('UPDATE thread_items SET item_json=? WHERE item_id=?').run(
+      JSON.stringify({id:'a4',type:'agentMessage',text:'x'.repeat(300000)}),'a4');
+    await unchanged();
+    console.log('Multi-turn replay OK: missing final and two turns, commentary, archive guard, truncation rollback');
   } finally {
+    native.close();
     await timeline.close();
     store.close();
   }

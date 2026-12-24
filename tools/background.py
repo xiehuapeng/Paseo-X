@@ -59,8 +59,11 @@ def upgrade_sync(directory, source):
     """Upgrade the known Windows worker in place, leaving its task and state untouched."""
     scripts = {
         "codex-history.cjs": {"271ebc78d011e71d169a2f4601e33fbad8b6e1767174591c8470499cd6ef816c",
+                              "242a2d3d005450d1bcf1d06332df1e392ff27760a6b4414b73743d026fe15447",
                               "41da71191a671d64551e9dead02e2a8c79a6e79fe101bb6a719ba5df902d9186"},
+        "codex_reader.py": {"562674bdde8c1748a7e6be8068bb0277793da76472dffc8b932e3d7c9da24268"},
         "sync.py": {"fff4123fbcc288d3977c1d4426018eb7ba2d1d52ec8dbae9c7e36a405f1d06cc",
+                    "fd46602ed5420e884544652f751b0814ba28c1e7c14d2c1e1fa8ba641e0c2289",
                     "5a55e152cada93d5db7c38434a1a952c1f802a5d39e80c7d7fd82e987c493577",
                     "819ed3dda9093145a61ad2296ef4a7a4441e85f5939eeec54db7edac62120c69"},
     }
@@ -71,9 +74,10 @@ def upgrade_sync(directory, source):
             target = directory/name
             incoming = source.with_name(name).read_bytes()
             original = target.read_bytes()
-            if original == incoming:
+            normalized = original.replace(b"\r\n", b"\n")
+            if normalized == incoming.replace(b"\r\n", b"\n"):
                 continue
-            digest = hashlib.sha256(original.replace(b"\r\n", b"\n")).hexdigest()
+            digest = hashlib.sha256(normalized).hexdigest()
             if digest not in supported:
                 raise ValueError("Unknown native sync script. Check local changes before upgrading.")
             backup = directory/"backups"/("before-"+digest[:12])/name

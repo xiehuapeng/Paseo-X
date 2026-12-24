@@ -14,7 +14,7 @@ import { QuotaPanel } from "./quota";
 import { ManagePanel } from "./manage";
 import { contextMenu } from "./web";
 import { SyncSummary } from "./sync";
-import type { Health } from "../shared/sync";
+import { syncMaxAge, type CodexChecks, type Health } from "../shared/sync";
 import { casual, emptyProjectArchive, view, type Target } from "../shared/manage";
 
 const preferences = defineSettings({
@@ -29,26 +29,41 @@ function useShelf(hosts:readonly {serverId:string;status:string}[], refresh:numb
   const request=useRpc(view);
   const online=hosts.filter(h=>h.status==="online").map(h=>h.serverId).sort().join(",");
   const [byHost,setByHost]=useState<Record<string,{items:Scope[];sync?:Health}>>({});
+  const [checks,setChecks]=useState<Record<string,CodexChecks>>({});
   const [errors,setErrors]=useState<Record<string,boolean>>({});
   useEffect(()=>{
-    let stopped=false;
-    async function read(hostId:string) {
+    let round=0;
+    const expiry=new Map<string,ReturnType<typeof setTimeout>>();
+    setChecks({});
+    function clear(hostId:string) {
+      clearTimeout(expiry.get(hostId));
+      setChecks(old=>({...old,[hostId]:{}}));
+    }
+    async function read(hostId:string,cycle:number) {
       try {
         const result=await request({hostId});
-        if (stopped) return;
-        setByHost(old=>({...old,[hostId]:result}));
+        if (cycle!==round) return;
+        const {codexChecks,...snapshot}=result;
+        setByHost(old=>({...old,[hostId]:snapshot}));
         setErrors(old=>({...old,[hostId]:false}));
+        const remaining=((snapshot.sync?.lastSuccess??0)+syncMaxAge)*1000-Date.now();
+        if(!codexChecks || remaining<=0) return clear(hostId);
+        clearTimeout(expiry.get(hostId));
+        expiry.set(hostId,setTimeout(()=>clear(hostId),remaining));
+        setChecks(old=>({...old,[hostId]:codexChecks}));
       } catch {
-        if (!stopped) setErrors(old=>({...old,[hostId]:true}));
+        if(cycle!==round) return;
+        clear(hostId);
+        setErrors(old=>({...old,[hostId]:true}));
       }
     }
-    function update(){ for(const id of online.split(",").filter(Boolean)) void read(id); }
+    function update(){ round++; for(const id of online.split(",").filter(Boolean)) void read(id,round); }
     update();
     const timer=setInterval(update,90000);
-    return ()=>{stopped=true;clearInterval(timer);};
+    return ()=>{round++;clearInterval(timer);for(const timeout of expiry.values()) clearTimeout(timeout);};
   },[online,refresh]);
   const markers=useMemo(()=>Object.values(byHost).flatMap(h=>h.items),[byHost]);
-  return {markers,byHost,errors};
+  return {markers,byHost,errors,checks};
 }
 
 type Row = { node: TreeNode; depth: number };
@@ -75,15 +90,16 @@ function activityTime(value: string) {
   return year + (time.getMonth() + 1) + "/" + time.getDate();
 }
 
-function Session({ agent, theme, recent, linked }: {
+function Session({ agent, theme, recent, linked, codexCheck }: {
   linked?: boolean;
+  codexCheck?: CodexChecks[string];
   agent: AgentRef; theme: PluginSidebarViewProps["theme"]; recent: boolean;
 }) {
   const item = useAgent(agent, a => ({
     name: a.title?.trim() || (a.labels.nativeProject==="随便聊" ? "新会话" : "") || a.cwd.split(/[\\/]/).filter(Boolean).pop() || "未命名会话",
     provider: a.provider, origin:a.labels.originAgent, status: a.status, attention: a.attentionReason,
     flagged: a.requiresAttention || (a.provider==="museai" && !!a.metadata.museUnread), when: a.lastActivityAt,
-    nativeSync: a.labels.nativeSync,
+    nativeSync: a.provider==="codex" ? codexCheck : a.labels.nativeSync,
   }));
   if (!item) return null;
   const c = theme.colors;
@@ -102,7 +118,8 @@ function Session({ agent, theme, recent, linked }: {
     {(recent || (item.origin && item.origin!==item.provider)) && <ProviderIcon provider={item.provider} hostId={agent.hostId} size={14} color={c.foreground} />}
     <Text numberOfLines={1} style={{ flex: 1, color: c.foreground, fontSize: size }}>{item.name}</Text>
     {linked && <View accessible accessibilityLabel="已归入项目，仍使用原目录"><Icon name="Link2" size={13} color={c.foregroundMuted}/></View>}
-    {sync && <Text accessibilityLabel={sync === "✓" ? "最近核对的用户消息序列一致" : sync}
+    {sync && <Text accessibilityLabel={sync === "✓"
+      ? item.provider==="codex" ? "用户消息和已完成轮次的最终答复一致" : "最近核对的用户消息序列一致" : sync}
       style={{ color: sync === "✓" ? c.statusSuccess : c.statusWarning, fontSize: size - 1 }}>{sync}</Text>}
     {dot && <View accessible accessibilityLabel={dot[1]} style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: dot[0] }} />}
     {recent && <Text style={{ color: c.foregroundMuted, fontSize: size - 1 }}>{activityTime(item.when)}</Text>}
@@ -165,7 +182,7 @@ export function SessionSidebar({ theme, layout, active, navigation }: PluginSide
   const archive = useSettings(emptyProjectArchive);
   const shortcuts = archive.status === "ready" ? archive.values.items : [];
   const hosts = useHosts();
-  const {markers,byHost,errors}=useShelf(hosts,refresh);
+  const {markers,byHost,errors,checks}=useShelf(hosts,refresh);
   const projects = useProjects({ groupBy: p => ({ key: p.ref.key, title: p.displayName }) });
   const workspaces = useWorkspaces({
     where: w => !w.background && !w.archivingAt,
@@ -256,7 +273,8 @@ export function SessionSidebar({ theme, layout, active, navigation }: PluginSide
         backgroundColor: pressed || selected ? c.surface2 : c.surface0,
       })}
     >
-      {node.kind === "agent" ? <Session linked={node.linked} agent={node.ref} recent={mode === "recent"} theme={theme} />
+      {node.kind === "agent" ? <Session linked={node.linked} agent={node.ref} recent={mode === "recent"} theme={theme}
+          codexCheck={checks[node.ref.hostId]?.[node.ref.id]} />
         : node.kind === "workspace" ? <Workspace workspace={node.ref} host={node.host} theme={theme} />
         : <>
           {folder && <Icon name={expanded ? "ChevronDown" : "ChevronRight"} size={12} color={c.foregroundMuted} />}

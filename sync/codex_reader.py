@@ -1,4 +1,5 @@
 """Read Codex Desktop's project registry and native user-message projection."""
+from bisect import bisect_right
 import hashlib
 import json
 import re
@@ -82,10 +83,10 @@ def _messages(history, sid):
     # This partial index covers both plain and compressed rollouts, and omits
     # instruction/context envelopes that raw response_item records include.
     rows = history.execute("""
-        SELECT item_json FROM thread_items
+        SELECT item_json,rollout_ordinal FROM thread_items
         WHERE thread_id=? AND item_type='userMessage' ORDER BY rollout_ordinal
     """, (sid,))
-    texts, prompts = [], []
+    texts, prompts, ordinals = [], [], []
     human = False
     for row in rows:
         item = json.loads(row[0])
@@ -94,11 +95,24 @@ def _messages(history, sid):
         text = "\n".join(parts).strip()
         if text:
             texts.append(text)
+            ordinals.append(row[1])
             images = [p.get("path") for p in item["content"] if p["type"] in ("localImage", "image")]
             prompts.append((item.get("id"), parts, images))
             if item.get("clientId") and not text.startswith(("<codex_delegation", "<send_user_message_question_reply")):
                 human = True
-    return texts, human, prompts
+    # A turn may include more prompts and async questions before its actual final.
+    finals = []
+    for ordinal, raw in history.execute("""
+        SELECT i.rollout_ordinal,i.item_json FROM thread_turns t
+        LEFT JOIN thread_items i ON i.thread_id=t.thread_id AND i.turn_id=t.turn_id
+          AND i.item_id=t.final_agent_item_id AND i.item_type='agentMessage'
+        WHERE t.thread_id=? AND t.status='completed' ORDER BY t.rollout_ordinal
+    """, (sid,)):
+        if not raw:
+            return texts, human, prompts, None
+        item = json.loads(raw)
+        finals.append((bisect_right(ordinals, ordinal), item["id"], item["text"]))
+    return texts, human, prompts, finals
 
 
 UPLOAD = re.compile(r"(?:\n\n)?Uploaded file: ([^\r\n]+)\nPath: ([^\r\n]+)\nMIME: [^\r\n]+\nSize: (\d+) bytes")
@@ -176,14 +190,16 @@ def scan(known, since):
                    if host == "local")
     with _db("state_5.sqlite") as db:
         rows = db.execute("""
-            SELECT id,originator,thread_source,rollout_path,cwd,name,title,
+            SELECT id,originator,thread_source,rollout_path,cwd,name,title,archived_at,
                    COALESCE(created_at_ms/1000.0,created_at) AS created,
                    COALESCE(updated_at_ms/1000.0,updated_at) AS updated
             FROM threads t
-            WHERE archived=0 AND archived_at IS NULL AND source='vscode'
+            WHERE ((archived=0 AND archived_at IS NULL)
+                OR (archived=1 AND archived_at IS NOT NULL AND id IN (SELECT value FROM json_each(?1))))
+              AND source='vscode'
               AND ((originator='Codex Desktop' AND thread_source IN ('user','agent_created_thread'))
                 OR (originator='codex_cli_rs' AND (thread_source IS NULL OR thread_source='user')
-                    AND id IN (SELECT value FROM json_each(?))))
+                    AND id IN (SELECT value FROM json_each(?1))))
               AND attached_thread_parent_id IS NULL AND agent_path IS NULL
               AND agent_role IS NULL AND agent_nickname IS NULL
               AND NOT EXISTS (SELECT 1 FROM thread_spawn_edges e WHERE e.child_thread_id=t.id)
@@ -201,7 +217,12 @@ def scan(known, since):
                 continue
             cwd = _path(r["cwd"])
             placement = None
-            if r["originator"] == "codex_cli_rs":
+            if r["archived_at"] is not None:
+                agent = known[sid]
+                if (agent.get("persistence") or {}).get("sessionId") != sid or _path(agent["cwd"]) != cwd:
+                    continue
+                project = (agent.get("labels") or {}).get("nativeProject") or cwd.name
+            elif r["originator"] == "codex_cli_rs":
                 route = _paseo_route(known[sid], cwd, targets)
                 if not route:
                     continue
@@ -219,7 +240,7 @@ def scan(known, since):
                 file = Path(str(file) + ".zst")
                 if not file.is_file():
                     continue
-            users, human, prompts = _messages(history, sid)
+            users, human, prompts, finals = _messages(history, sid)
             if not users or (new and not human):
                 continue
             result.append({
@@ -227,6 +248,7 @@ def scan(known, since):
                 "title": (r["name"] or r["title"] or "").strip(),
                 "created": float(r["created"]), "updated": max(r["updated"], file.stat().st_mtime),
                 "ready": sid not in queued and _settled(history, sid, file), "users": users,
-                "codex_prompts": prompts, "placement": placement,
+                "codex_prompts": prompts, "placement": placement, "finals": finals,
+                "archived_at": r["archived_at"],
             })
     return result

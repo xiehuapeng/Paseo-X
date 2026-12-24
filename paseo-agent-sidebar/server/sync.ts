@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { z } from "zod";
-import { syncMessage, warning, type Health } from "../shared/sync.ts";
+import { codexChecks, syncMaxAge, syncMessage, warning, type CodexChecks, type Health } from "../shared/sync.ts";
 import { hosts } from "./hosts.ts";
 
 const report = z.object({
@@ -11,8 +11,15 @@ const report = z.object({
   healthErrors:z.record(z.string(),z.unknown()).optional(),
   counts:z.record(z.string(),z.record(z.string(),z.number().int().nonnegative())).optional(),
   writerBusy:z.number().int().nonnegative().optional(),
+  codexChecks:codexChecks.optional(),
   watch:z.boolean().optional(), lastSuccess:z.number().positive().nullish(),
   recoveredAt:z.number().positive().nullish(),
+});
+
+const archiveState = z.object({
+  codexArchives:z.record(z.string(),z.object({
+    threadId:z.string().min(1), name:z.string(), at:z.string(),
+  })).optional(),
 });
 
 export function syncDirectory(env=process.env, home=homedir()) {
@@ -24,15 +31,25 @@ export function syncDirectory(env=process.env, home=homedir()) {
   return join(active,"paseo-x","native-sync");
 }
 
+// Archive membership persists across failed checks. Manual shelf entries always win.
+export function codexArchiveRows(hostId:string, manual:readonly {kind:string;id:string}[],dir=syncDirectory()) {
+  const file=join(dir,"state.json");
+  if(!existsSync(file)) return [];
+  const state=archiveState.parse(JSON.parse(readFileSync(file,"utf8").replace(/^\uFEFF/,"")));
+  const reserved=new Set(manual.filter(m=>m.kind==="agent").map(m=>m.id));
+  return Object.entries(state.codexArchives??{}).filter(([id])=>!reserved.has(id))
+    .map(([id,{at,name}])=>({hostId,kind:"agent" as const,id,bucket:"archive" as const,at,name,source:"codex" as const}));
+}
+
 export function readSync(dir=syncDirectory(), now=Date.now()/1000):
-  {health?:Health; watch?:boolean} {
+  {health?:Health; watch?:boolean; codexChecks?:CodexChecks} {
   const file=join(dir,"status.json");
   if(!existsSync(file) && !existsSync(join(dir,"state.json"))) return {};
   try {
     const r=report.parse(JSON.parse(readFileSync(file,"utf8").replace(/^\uFEFF/,"")));
     const errors=r.healthErrors??r.errors;
     const failed=Object.keys(errors).some(k=>!k.includes(":"));
-    const status=r.watch && now-r.finished>300 ? "stale"
+    const status=r.watch && now-r.finished>syncMaxAge ? "stale"
       : "state" in errors ? "state" : "storage" in errors ? "storage"
       : "host" in errors ? "host" : failed ? "partial"
       : r.watch===undefined ? "legacy" : !r.watch ? "manual"
@@ -47,7 +64,8 @@ export function readSync(dir=syncDirectory(), now=Date.now()/1000):
     // Native writer locks are already included in the provider's busy count.
     pending.busy=Math.max(0,pending.busy-pending.writerBusy);
     if(Object.values(pending).some(Boolean)) health.pending=pending;
-    return {watch:r.watch===true,health};
+    const checks=r.watch!==undefined && !failed && now-r.finished<syncMaxAge ? r.codexChecks : undefined;
+    return {watch:r.watch===true,health,codexChecks:checks};
   } catch {
     return {health:{status:"unreadable",lastSuccess:null}};
   }

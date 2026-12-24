@@ -91,6 +91,14 @@ class Installer(unittest.TestCase):
         with self.assertRaises(ValueError):
             sync_script(self.home)
 
+    def test_identical_worker_with_windows_line_endings_is_unchanged(self):
+        source = SRC/"sync/sync.py"
+        for name in ("sync.py","codex-history.cjs","codex_reader.py"):
+            incoming = source.with_name(name).read_bytes()
+            self.home.joinpath(name).write_bytes(incoming.replace(b"\r\n",b"\n").replace(b"\n",b"\r\n"))
+        upgrade_sync(self.home, source)
+        self.assertFalse((self.home/"backups").exists())
+
     def test_unknown_worker_is_not_replaced(self):
         script = self.home/"sync.py"
         script.write_text("# custom worker")

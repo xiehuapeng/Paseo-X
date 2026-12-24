@@ -4,6 +4,44 @@
 const {DatabaseSync}=require('node:sqlite');
 const fs=require('node:fs'), path=require('node:path');
 const {pathToFileURL}=require('node:url');
+
+// Older Paseo clients prefixed consecutive assistant messages with this divider.
+const sameText=(text,native)=>native!==undefined && (text===native || text==='\n\n---\n\n'+native);
+
+function checkPrefix(rows, prompts, finals) {
+  const replies=[];
+  let rejectedTail=false;
+  for (const {item,providerMessageId,providerPromptText,rejected} of rows) {
+    if (item.type==='user_message') {
+      rejectedTail=!!rejected;
+      if (rejected) continue;
+      const prompt=prompts[replies.length];
+      if (!prompt || !prompt.messageId || (providerMessageId??item.messageId)!==prompt.messageId ||
+          (providerPromptText??item.text)!==prompt.text || (item.clientMessageId && !providerMessageId)) return;
+      replies.push([]);
+    } else if (item.type==='assistant_message' && replies.length) {
+      replies.at(-1).push(item);
+    }
+  }
+  const count=replies.length;
+  let missing;
+  for (const [index,{entry,comments}] of finals) {
+    if (index>count) continue;
+    const stored=replies[index-1];
+    const answer=entry.item;
+    const pos=stored.findIndex(message=>message.messageId===answer.messageId);
+    const unknown=message=>!message.messageId || !sameText(message.text,comments.get(message.messageId));
+    if (pos!==-1) {
+      if (!sameText(stored[pos].text,answer.text) || stored.slice(pos+1).some(unknown)) return;
+      continue;
+    }
+    // Never insert into a past turn, or mistake an unrelated answer for a progress update.
+    if (index!==count || rejectedTail || stored.some(unknown)) return;
+    missing=entry;
+  }
+  return {count,missing};
+}
+
 async function main() {
   const [server, file, agentId, threadId, expected, home, owner='0'] = process.argv.slice(2);
   const wrapperPid = Number(owner);
@@ -18,6 +56,11 @@ async function main() {
           a.pendingPermissions?.length || a.backgroundWork?.count ||
           a.previousSessions?.some(p=>p.provider==='codex' && p.sessionId===threadId)) return;
       if (wrapperPid===0) return a.lastStatus==='closed' ? a : undefined;
+      if (owner.startsWith('stored:')) {
+        const lock=path.join(require('node:os').homedir(),'.codex','thread-writer-locks',threadId+'.lock');
+        return a.lastStatus==='idle' && !a.resumeOnStartup && a.updatedAt===owner.slice(7) &&
+          !fs.existsSync(lock) && !fs.existsSync(path.join(home,'paseo-x','idle',threadId+'.json')) ? a : undefined;
+      }
       if (a.lastStatus!=='idle' || !Number.isInteger(wrapperPid) || wrapperPid<1) return;
       const marker = read(path.join(home,'paseo-x','idle',threadId+'.json'));
       if (marker.pid!==0 || marker.parked!==true || marker.wrapperPid!==wrapperPid ||
@@ -34,18 +77,42 @@ async function main() {
   const {createStoredAgentTimeline}=await api('timeline/index.js');
   const agent=eligible();
   if (!agent) return changed();
-  const native=new DatabaseSync(path.join(require('node:os').homedir(),'.codex','thread_history_1.sqlite'),{readOnly:true});
-  const entries=[];
-  let users=0;
+  const history=path.join(require('node:os').homedir(),'.codex','thread_history_1.sqlite');
+  const native=new DatabaseSync(history,{readOnly:true});
+  const entries=[], prompts=[], finals=new Map();
+  const turns=db=>db.prepare(`SELECT turn_id,status,final_agent_item_id FROM thread_turns
+    WHERE thread_id=? ORDER BY rollout_ordinal`).all(threadId);
+  let snapshot;
   try {
-    const rows=native.prepare('SELECT item_json,created_at_ms FROM thread_items WHERE thread_id=? ORDER BY rollout_ordinal').iterate(threadId);
+    native.exec('BEGIN');
+    // The timeline mapper drops phase. Use the final item selected by the completed turn.
+    snapshot=turns(native);
+    if (!['completed','interrupted','failed'].includes(snapshot.at(-1)?.status)) return changed();
+    const completed=new Map(snapshot.filter(t=>t.status==='completed').map(t=>[t.turn_id,t.final_agent_item_id]));
+    const rows=native.prepare(`SELECT turn_id,item_id,item_json,created_at_ms FROM thread_items
+      WHERE thread_id=? ORDER BY rollout_ordinal`).iterate(threadId);
+    let comments=new Map();
     for (const row of rows){
-      const item=await threadItemToTimeline(JSON.parse(row.item_json),{cwd:agent.cwd});
+      const raw=JSON.parse(row.item_json);
+      const item=await threadItemToTimeline(raw,{cwd:agent.cwd});
       if (!item)continue;
-      if (item.type==='user_message')users++;
-      entries.push({item,provider:'codex',timestamp:new Date(row.created_at_ms).toISOString()});
+      const entry={item,provider:'codex',timestamp:new Date(row.created_at_ms).toISOString()};
+      if (item.type==='user_message') {
+        if (!item.text.trim()) return changed();
+        prompts.push(item);
+        comments=new Map();
+      } else if (completed.get(row.turn_id)===row.item_id) {
+        if (!prompts.length || raw.type!=='agentMessage' || item.type!=='assistant_message' || !item.messageId ||
+            !item.text.trim() || finals.has(prompts.length)) return changed();
+        finals.set(prompts.length,{entry,comments});
+      } else if (raw.type==='agentMessage' && item.type==='assistant_message' && item.messageId) {
+        comments.set(item.messageId,item.text);
+      }
+      entries.push(entry);
     }
+    if (finals.size!==completed.size) return changed();
   } finally {native.close()}
+  const users=prompts.length;
   if (users!==Number(expected)) return changed();
   const db=new DatabaseSync(path.join(home,'paseo.db'));
   const prepared=new Map();
@@ -59,20 +126,34 @@ async function main() {
   try {
     db.exec('PRAGMA busy_timeout=3000; PRAGMA foreign_keys=ON; BEGIN IMMEDIATE');
     const ready = () => !sql.get('SELECT 1 FROM agent_message_queue_items WHERE recipient_id=? LIMIT 1',agentId) && eligible();
-    const rollback = () => { db.exec('ROLLBACK'); return changed(); };
+    const rollback = (state='changed') => { db.exec('ROLLBACK'); console.log(JSON.stringify({state})); };
     const live=ready();
     if (!live) return rollback();
     const scope={agentId};
     const head=await timeline.describe(scope);
-    if (live.previousSessions?.length && !head?.activeSegmentStartSeq) throw Error('no segment boundary');
+    if (!head || head.rewind || head.providerSwitch ||
+        (live.previousSessions?.length && !head.activeSegmentStartSeq)) return rollback();
+    const inspect=async()=>checkPrefix((await timeline.readRows(scope))
+      .filter(row=>row.seqStart>head.activeSegmentStartSeq),prompts,finals);
+    const before=await inspect();
+    if (!before) return rollback('diverged');
+    // Official reconciliation starts at the next prompt and skips a missing trailing answer.
+    if (before.missing) await timeline.append(scope,[before.missing]);
     const result=await timeline.reconcileProviderHistory(scope,entries,{publish:()=>{}});
-    const count=sql.get("SELECT count(*) AS n FROM timeline_rows r JOIN timeline_scopes s ON r.scope_id=s.id WHERE s.agent_id=? AND s.subagent_id IS NULL AND (s.active_segment_start_seq=0 OR r.seq_start>s.active_segment_start_seq) AND r.retired_by IS NULL AND r.item_type='user_message' AND coalesce(json_extract(r.row,'$.rejected'),0)=0",agentId).n;
-    if (!ready()) return rollback();
-    if (result.kind!=='appended'||count!==users){
+    if (!['appended','unchanged'].includes(result.kind)) return rollback(result.kind);
+    const after=await inspect();
+    if (!after || after.missing || after.count!==users) return rollback('diverged');
+    const count=after.count;
+    if (result.kind==='unchanged' && !before.missing){
       db.exec('ROLLBACK');
-      console.log(JSON.stringify({state:count===users?result.kind:'count_mismatch',count,users}));
+      console.log(JSON.stringify({state:'unchanged',count,users}));
       return;
     }
+    const current=new DatabaseSync(history,{readOnly:true});
+    try {
+      if (JSON.stringify(turns(current))!==JSON.stringify(snapshot)) return rollback();
+    } finally {current.close()}
+    if (!ready()) return rollback();
     db.exec('COMMIT');
     console.log(JSON.stringify({state:'appended',count,users}));
   } finally {db.close()}

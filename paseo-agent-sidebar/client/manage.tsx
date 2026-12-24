@@ -162,8 +162,12 @@ export function ManagePanel({target, layout, theme, onClose, shortcuts, toggleSh
           <Text style={tab===id?normal:muted}>{tabs[id]}</Text>
         </Pressable>)}
       </View>
+      {visible.some(r=>r.source==="codex") && <Text style={muted}>Codex 归档的会话请在 Codex 中恢复。</Text>}
       {visible.map(r=><View key={JSON.stringify([r.kind,r.id,r.provider])}>
-        {button((r.provider?label(r.provider)+" · ":"")+r.name,r.kind==="agent"?"MessageSquare":"Folder",
+        {r.source==="codex" ? <View style={{minHeight,flexDirection:"row",alignItems:"center",gap:8,paddingHorizontal:8}}>
+          <Text style={muted}>Codex</Text>
+          <Text numberOfLines={3} style={{...normal,flex:1}}>{r.name}</Text>
+        </View> : button((r.provider?label(r.provider)+" · ":"")+r.name,r.kind==="agent"?"MessageSquare":"Folder",
           ()=>select({kind:r.kind,id:r.id,hostId:r.hostId,provider:r.provider}))}
         {!!r.due && <Text style={muted}>{r.held?"已暂停，待复核":"到期 "+new Date(r.due).toLocaleDateString()}</Text>}
       </View>)}

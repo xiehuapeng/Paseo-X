@@ -18,6 +18,15 @@
 
 列表收录回复中可识别的本地链接、路径和已完成的写入或编辑记录，限当前工作区内仍存在的文件。仅通过命令生成且回复里没有路径的文件，可以从工作区文件树打开。Office 转换使用副本，禁用宏和文档更新。插件启动和运行期间每 6 小时清理主机 `~/.paseo/paseo-x/preview-cache` 中超过 24 小时的转换结果。回退插件保留独立预览组件。
 
+<a id="codex-sync"></a>
+## x.7 开发版的 Codex 会话同步
+
+在每台原主机上同时升级侧栏和同步任务。已使用独立 `Paseo-SessionSync` 任务的主机，按下方「后台与同步恢复」执行 `upgrade-sync`。新装主机启用 `background sync-on` 即可。
+
+已绑定的会话在 Codex 归档后，同步器先补齐能确认的末尾缺失内容，逐条核对提问和已完成轮次的最终答复。核对成功后，侧栏将会话移入归档。在 Codex 中恢复后，侧栏会在后续同步中重新显示它。Paseo 手动设置的隐藏、归档和回收站状态优先。
+
+绿勾表示最近一次核对一致。核对结果超过 5 分钟、主机离线或缺少记录时，绿勾消失。历史中间存在缺口或答复冲突时保留原记录，等待复核。侧栏约每 90 秒更新一次。
+
 ## x.6 正式版
 
 下载 [0.22.1-x.6 正式版](https://github.com/xiehuapeng/Paseo-X/releases/tag/v0.22.1-x.6) 中的 `Paseo-X-0.22.1-x.6-windows-x64.zip` 和同名 `.sha256` 文件。安装时保留本机的会话数据库。
@@ -45,7 +54,7 @@
 
 已有独立后台任务的主机继续使用原入口。维护、升级或卸载前先停用已开启的任务，再运行 `paseo daemon stop`。升级后按需重新启用。手机需要已配对且客户端兼容会话导航。
 
-原有 `Paseo-SessionSync` 主机沿用原任务。确认最近一轮已结束，在下轮执行前停止该任务，运行 `.\setup.cmd upgrade-sync` 后重新启动任务。只升级已知的原版脚本，保留原目录、筛选起点、重试和绑定。已有修改时请核对差异。回退脚本时先停止任务，再从同机 `%LOCALAPPDATA%\PaseoSetup\sync\backups\before-*` 对应版本恢复 `sync.py` 和 `codex-history.cjs`。扩展回滚与任务回滚分开执行。
+原有 `Paseo-SessionSync` 主机沿用原任务。确认最近一轮已结束，在下轮执行前停止该任务，运行 `.\setup.cmd upgrade-sync` 后重新启动任务。只升级已知的原版脚本，保留原目录、筛选起点、重试和绑定。已有修改时请核对差异。回退脚本时先停止任务，再从同机 `%LOCALAPPDATA%\PaseoSetup\sync\backups\before-*` 对应版本恢复本次更新过的 `sync.py`、`codex-history.cjs` 和 `codex_reader.py`（x.7）。扩展回滚与任务回滚分开执行。
 
 侧栏显示上次成功检查时间，点开可查看各主机及等待写入、待重试、待核对的会话数。原客户端持有写锁时等它正常释放。后台每分钟检查一次健康状态，持续异常三次后通过 Paseo 请求通知，恢复后重新计数。监控模式下超过 5 分钟无报告视为超时。通知依赖后台在线、客户端设置与推送通道。
 
@@ -119,13 +128,20 @@ Use the Windows build from `feature/preview-x7` when following the installation 
 
 Open **会话文件** below the chat or from the panel menu to browse images, play videos and read PDF or Office pages. Office rendering takes a moment on first open. Print layout and fonts may differ. Download the original to edit or play slide animations. On phones and for large files, follow the prompt to the file menu. The list includes recognized paths in replies and completed writes or edits within the workspace. Use the file tree for unlisted outputs. The host clears converted files older than a day at startup and every six hours. Plugin rollback keeps the separate runtime.
 
+<a id="codex-sync-en"></a>
+### Codex sync in the x.7 development build
+
+Update both the sidebar and sync worker on each original host. Use `upgrade-sync` as described below for an existing standalone worker, or enable `background sync-on` on a fresh install.
+
+When you archive a linked session in Codex, the worker appends verified missing history at the end and checks the prompts and completed turns’ final answers before moving the session to the sidebar archive. Restore it in Codex to bring it back after sync. Manual hide, archive and trash choices in Paseo take precedence. Conflicting answers and gaps in earlier turns need review. The sidebar refreshes every 90 seconds and clears the green check when a host disconnects, a check is missing or its result is five minutes old.
+
 ### Stable x.6
 
 Download `Paseo-X-0.22.1-x.6-windows-x64.zip` and its `.sha256` file from the [0.22.1-x.6 release](https://github.com/xiehuapeng/Paseo-X/releases/tag/v0.22.1-x.6). Use Windows x64, Python 3.12 and Node.js 24 or 26 with npm. Verify the archive checksum, extract it and close the selected desktop, daemon and sync workers.
 
 In the default Windows profile, `setup.cmd background enable` checks the daemon at login and every three minutes. On fresh installations, `setup.cmd background sync-on` enables native history writes and placement every minute. The user must stay signed in and the PC awake. Check tasks with `setup.cmd background status`. Before maintenance, run `setup.cmd background sync-off` and `setup.cmd background disable` for the tasks you enabled, then stop the daemon. Re-enable after upgrades.
 
-Keep existing standalone services. On legacy hosts, stop Paseo-SessionSync between cycles, run `.\setup.cmd upgrade-sync` and restart the same task. To revert the worker while stopped, restore `sync.py` and `codex-history.cjs` from the corresponding local `backups/before-*` directories. The worker recovers from a valid local state copy and waits if both copies are damaged. Tap the sidebar time to see pending sessions. Persistent service failures request one notification after three failed checks. Delivery depends on the daemon and client notification settings.
+Keep existing standalone services. On legacy hosts, stop Paseo-SessionSync between cycles, run `.\setup.cmd upgrade-sync` and restart the same task. To revert the worker while stopped, restore the files changed by the upgrade from the corresponding local `backups/before-*` directories. These include `sync.py`, `codex-history.cjs` and, in x.7, `codex_reader.py`. The worker recovers from a valid local state copy and waits if both copies are damaged. Tap the sidebar time to see pending sessions. Persistent service failures request one notification after three failed checks. Delivery depends on the daemon and client notification settings.
 
 - Double-click `setup.cmd` to bootstrap the pinned official desktop if missing. The installer verifies its SHA-256 before running. Close the app if it starts automatically, then run `setup.cmd install`. With an existing 0.22.1 installation, use `setup.cmd install` directly. Check registration with `setup.cmd check` and verify running plugins with `paseo plugin ls` after restart.
 - The x.1 migration reads local routes and project links without replacing existing provider commands or scheduled sync. Upgrade both ends for the new usage protocol. Upgrade 0.21.4 through the original x.1 kit first.

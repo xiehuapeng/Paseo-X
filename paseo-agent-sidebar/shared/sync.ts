@@ -1,5 +1,9 @@
 import { z } from "zod";
 
+export const codexChecks = z.record(z.string(),z.enum(["matched","busy","settling","pending","retry","review"]));
+export type CodexChecks = z.infer<typeof codexChecks>;
+export const syncMaxAge = 300;
+
 export const health = z.object({
   status:z.enum(["ok","recovered","manual","legacy","stale","host","state","storage","partial","unreadable"]),
   lastSuccess:z.number().nullable(),

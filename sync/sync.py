@@ -1,5 +1,6 @@
 """Per-host history sync and one-time placement of Paseo-created threads."""
 import argparse
+from datetime import datetime, timezone
 import hashlib
 import json
 import math
@@ -101,7 +102,7 @@ def inventory():
     return by_provider, excluded
 
 
-def conversation(agent_id, row=None, current=True):
+def conversation(agent_id, row=None, current=True, *, answers=None):
     prompts = row.get("codex_prompts") if row else None
     with closing(sqlite3.connect((HOME / "paseo.db").as_uri()+"?mode=ro",uri=True,timeout=3)) as db:
         db.execute("BEGIN")
@@ -109,14 +110,15 @@ def conversation(agent_id, row=None, current=True):
         spans = handoff.segments(switches,row.get("provider"),row.get("id"),current) if row else [(0,2**63-1,None)]
         users = []
         for start, end, switch in spans:
+            positions = {}
             records = db.execute("""
-                SELECT r.row FROM timeline_rows r
+                SELECT r.row,r.scope_id,r.seq_start FROM timeline_rows r
                 JOIN timeline_scopes s ON s.id=r.scope_id WHERE s.agent_id=?
                 AND s.subagent_id IS NULL AND r.retired_by IS NULL AND r.item_type='user_message'
                 AND r.seq_start>=? AND r.seq_start<? ORDER BY r.seq_start
             """,(agent_id,start,end))
             first = True
-            for (raw,) in records:
+            for raw,scope,seq in records:
                 entry = json.loads(raw)
                 if entry.get("rejected") and (switches or prompts is not None):
                     continue
@@ -160,7 +162,28 @@ def conversation(agent_id, row=None, current=True):
                     text = prompt
                 if text.strip():
                     users.append(text.strip())
+                    positions[len(users)] = (scope,seq)
                     first = False
+            if answers is not None:
+                # Progress from the next turn can precede its first user message.
+                for index,mid,_ in row["finals"]:
+                    if index not in positions:
+                        continue
+                    scope,seq = positions[index]
+                    until = positions[index+1][1] if index+1 in positions else end
+                    final = db.execute("""
+                        SELECT seq_start,row FROM timeline_rows
+                        WHERE scope_id=? AND seq_start>? AND seq_start<? AND retired_by IS NULL
+                          AND item_type='assistant_message' AND json_extract(row,'$.item.messageId')=?
+                    """, (scope,seq,until,mid)).fetchone()
+                    if final:
+                        item = json.loads(final[1])["item"]
+                        chunks = db.execute("""
+                            SELECT text_json FROM timeline_text
+                            WHERE scope_id=? AND seq_start=? ORDER BY seq
+                        """, (scope,final[0]))
+                        text = (item.get("text") or "") + "".join(json.loads(c[0]) for c in chunks)
+                        answers[index,mid] = text
         pending = db.execute("SELECT 1 FROM agent_message_queue_items WHERE recipient_id=? LIMIT 1",
                              (agent_id,)).fetchone()
     return users, bool(pending)
@@ -173,6 +196,31 @@ def compare(row, stored):
     if stored and len(native)>len(stored) and native[:len(stored)] == stored:
         return "pending"
     return "review"
+
+
+def check_history(agent_id, row):
+    finals = row.get("finals", [])
+    answers = {}
+    if finals:
+        past, queued = conversation(agent_id, row, answers=answers)
+    else:
+        past, queued = conversation(agent_id, row)
+    state = compare(row, past)
+    if state == "review" or finals is None:
+        return "review", queued, past
+    for n, mid, expected in finals:
+        if n > len(past):
+            continue
+        actual = answers.get((n,mid))
+        # Older Paseo imports kept the separator before the final answer.
+        if actual is not None:
+            if actual not in (expected, "\n\n---\n\n"+expected):
+                return "review", queued, past
+        elif n == len(past):
+            state = "pending"
+        else:
+            return "review", queued, past
+    return state, queued, past
 
 
 def stable(row, now):
@@ -231,7 +279,7 @@ def valid_state(state):
             and isinstance(state.get("writerWait", []), list)
             and isinstance(state.get("retry"), dict)
             and all(type(v) in (int, float) for v in state["retry"].values())
-            and all(isinstance(state.get(k, {}), dict) for k in ("placements", "agyPlacements"))
+            and all(isinstance(state.get(k, {}), dict) for k in ("placements", "agyPlacements", "codexArchives"))
             and all(type(state.get(k, 0)) is int for k in ("cycles", "imported", "refreshed")))
 
 
@@ -317,12 +365,12 @@ def align_acp(agent, row, stored):
 def verify(agent_id, row):
     for interval in (0,0.4,1,2):
         time.sleep(interval)
-        if compare(row,conversation(agent_id,row)[0])=="matched":
+        if check_history(agent_id,row)[:2]==("matched",False):
             return True
     return False
 
 def history_owner(agent, sid, live_agent):
-    """Zero means closed. An idle daemon needs its parked launcher's PID."""
+    """Accept closed, explicitly parked, or still dormant since the daemon restarted."""
     status = agent.get("lastStatus")
     if status != live_agent["status"]:
         return None
@@ -334,6 +382,14 @@ def history_owner(agent, sid, live_agent):
         return None
     try:
         marker = json.loads((HOME/"paseo-x/idle"/(sid+".json")).read_text("utf-8-sig"))
+    except FileNotFoundError:
+        # Stored idle snapshots survive a daemon restart without a live provider.
+        updated = agent.get("updatedAt")
+        if (updated and not agent.get("resumeOnStartup")
+                and not (codex_reader.HOME/"thread-writer-locks"/(sid+".lock")).exists()
+                and datetime.fromisoformat(updated) < datetime.fromisoformat(cli("daemon","status")["startedAt"])):
+            return "stored:"+updated
+        return None
     except (OSError, ValueError):
         return None
     if (isinstance(marker, dict) and marker.get("parked") is True and marker.get("pid") == 0
@@ -380,8 +436,7 @@ def process(row,agent,cycle,config,apply):
             return skip
         state="discover"
     else:
-        past,queued=conversation(agent["id"],row)
-        state=compare(row,past)
+        state,queued,past=check_history(agent["id"],row)
         if queued or not available(cycle.get(agent["id"])):
             return "busy"
         if state=="pending" and provider=="codex":
@@ -423,8 +478,8 @@ def process(row,agent,cycle,config,apply):
                 return "retry"
             config["bound"].append(origin)
         else:
-            past,queued=conversation(agent["id"],row)
-            if queued or not available(current.get(agent["id"])) or compare(row,past)!="pending":
+            checked,queued,past=check_history(agent["id"],row)
+            if queued or not available(current.get(agent["id"])) or checked!="pending":
                 return "changed"
             if provider in {"dsh","agydesktop"} and not align_acp(agent,row,past):
                 label(agent,row,"review")
@@ -507,7 +562,14 @@ def cycle(config, apply):
     jobs, excluded=inventory()
     current=live()
     writer_wait=[]
-    result={"started":time.time(),"apply":apply,"counts":{},"items":{},"errors":{}}
+    result={"started":time.time(),"apply":apply,"counts":{},"items":{},"errors":{},"codexChecks":{}}
+    archives=config.get("codexArchives", {})
+    if archives:
+        bound_ids={a["id"]:sid for sid,a in jobs["codex"].items() if ("codex",sid) not in excluded}
+        archives={aid:v for aid,v in archives.items() if bound_ids.get(aid)==v["threadId"]}
+    shelf=HOME/"sidebar-state-v2.json"
+    manual={x["id"] for x in json.loads(shelf.read_text("utf-8-sig"))
+            if x["kind"]=="agent"} if shelf.exists() else set()
     if apply:
         # A new segment may not have received its native ID yet.
         for path in (HOME / "agents").rglob("*.json"):
@@ -539,6 +601,12 @@ def cycle(config, apply):
             if (provider,sid) in excluded:
                 counts["excluded"]+=1
                 continue
+            if provider=="codex" and agent:
+                if row.get("archived_at") is None:
+                    archives.pop(agent["id"],None)
+                elif agent["id"] in manual:
+                    counts["shelved"]+=1
+                    continue
             if row.get("placement"):
                 try:
                     placement=place_once(agent,row,config,apply)
@@ -563,6 +631,13 @@ def cycle(config, apply):
                 state="busy"
             result["items"][key]=state
             counts[state]+=1
+            if provider=="codex" and agent:
+                badge="matched" if state=="refreshed" else state
+                result["codexChecks"][agent["id"]]=badge if badge in {
+                    "matched","busy","settling","pending","retry"} else "review"
+                if badge=="matched" and row.get("archived_at") is not None:
+                    archives[agent["id"]]={"threadId":sid,"name":agent.get("title") or row["title"] or "Codex",
+                        "at":datetime.fromtimestamp(row["archived_at"],timezone.utc).isoformat()}
             if row.get("agy_target") and state == "matched":
                 try:
                     placement = place_agy_once(agent, row, config, apply)
@@ -574,6 +649,8 @@ def cycle(config, apply):
     result["finished"]=time.time()
     result["writerBusy"]=len(writer_wait)
     if apply:
+        if archives or "codexArchives" in config:
+            config["codexArchives"]=archives
         if writer_wait or "writerWait" in config:
             config["writerWait"]=writer_wait
         for k in ["imported","refreshed"]:

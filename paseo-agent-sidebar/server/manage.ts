@@ -1,5 +1,5 @@
 import {hosts,localEndpoint,endpoint} from "./hosts";
-import { readSync } from "./sync";
+import { codexArchiveRows, readSync } from "./sync";
 import { createHash, randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { mkdirSync } from "node:fs";
@@ -7,7 +7,7 @@ import { join, relative } from "node:path";
 import { projectLinks } from "../shared/project-links";
 import { createHostClient } from "@getpaseo/client/node";
 import type { RpcInput, RpcOutput } from "@getpaseo/plugin";
-import { assign, casual, archives, manage, marker, view, type Target } from "../shared/manage";
+import { assign, casual, archives, manage, marker, view, type Marker, type Target } from "../shared/manage";
 import { release } from "../shared/release";
 import { releaseOnHost } from "./release";
 import { month, readShelf, replace, same, serialized, type Saved } from "./shelf";
@@ -76,9 +76,17 @@ async function archivedSpaces(c: Client) {
 
 
 const stored = (hostId:string)=>readShelf().filter(r=>r.hostId===hostId);
+function archiveRows(hostId:string): (Marker & {source?:"codex"})[] {
+  const manual=stored(hostId).map(r=>marker.parse(r));
+  return [...manual,...codexArchiveRows(hostId,manual)];
+}
+
 export function listView(input:RpcInput<typeof view>) {
-  return atHost(input.hostId,async()=>({items:stored(input.hostId).map(({id,hostId,kind,bucket,provider})=>
-    ({id,hostId,kind,bucket,provider})),sync:readSync().health}),{name:view.name,input});
+  return atHost(input.hostId,async()=>{
+    const {health:sync,codexChecks}=readSync();
+    const items=archiveRows(input.hostId).map(({id,hostId,kind,bucket,provider})=>({id,hostId,kind,bucket,provider}));
+    return {items,sync,codexChecks};
+  },{name:view.name,input});
 }
 
 export function releaseAgent(input:RpcInput<typeof release>) {
@@ -93,7 +101,7 @@ export function listArchive(input:RpcInput<typeof archives>) {
   return atHost(hostId,async c=>{
     const [spaces,sessions]=await Promise.all([archivedSpaces(c),agents(c,true)]);
     const folders=new Set(spaces.map(w=>w.workspaceId));
-    const rows:RpcOutput<typeof archives>["rows"]=stored(hostId).map(r=>marker.parse(r));
+    const rows:RpcOutput<typeof archives>["rows"]=archiveRows(hostId);
     for(const w of spaces) rows.push({hostId,kind:"workspace",id:w.workspaceId,bucket:"native",
       name:w.projectName===w.name?w.name:w.projectName+" · "+w.name, at:w.archivedAt});
     for(const a of sessions) {
@@ -184,8 +192,11 @@ export function assignProject(input:RpcInput<typeof assign>) {
 
 async function inspect(c:Client,t:Target) {
   const {hostId,kind,id,provider}=t;
+  const manual=stored(hostId);
+  const saved=manual.find(r=>same(t,r));
+  if(kind==="agent" && !saved && codexArchiveRows(hostId,manual).some(row=>row.id===id))
+    throw Error("已在 Codex 归档，请在 Codex 中恢复。");
   const {name,path,archived,count,spaces,sessions,terminals,archivedAt}=await readTarget(c,t);
-  const saved=stored(hostId).find(r=>same(t,r));
   const queued=await Promise.all(sessions.filter(a=>!a.archivedAt).map(a=>c.listAgentQueue(a.id)));
   const busy=sessions.some(isBusy)||spaces.some(w=>!!w.archivingAt)||queued.some(q=>q.items.length>0);
   const fingerprint=digest([hostId,kind,id,provider,name,path,archivedAt,

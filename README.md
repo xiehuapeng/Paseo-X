@@ -23,7 +23,7 @@ Paseo-X 基于 [Paseo](https://github.com/getpaseo/paseo)，把不同 AI Agent �
 
 假设你在工作站上启动了一次代码审查，之后换到笔记本。打开「主机」视图，选中工作站上的原会话，就能继续跟进。每台主机保留自己的账号、工作目录和原生会话库。只有账号匹配时，两端才交换额度快照。
 
-**x.7 开发版**　从[会话文件](docs/portable.md#preview)浏览 Agent 生成的图片、视频、PDF 和 Office 文档。文件由原主机处理，已配对的兼容客户端可远程查看。下方 x.6 正式版不含这项功能。
+**x.7 开发版**　从[会话文件](docs/portable.md#preview)远程查看原主机上的图片、视频、PDF 和 Office 文档。启用[原生同步](docs/portable.md#codex-sync)后，已绑定的会话跟随 Codex 归档和恢复，侧栏绿勾表示提问和已完成轮次的最终答复均已核对。下方 x.6 正式版不含这些更新。
 
 ## Windows 安装
 

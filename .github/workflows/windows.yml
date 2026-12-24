@@ -34,6 +34,7 @@ jobs:
       - run: npm test
         working-directory: paseo-agent-sidebar
       - run: python -B -m unittest discover -s tools
+      - run: python -B -X utf8 -m unittest discover -s sync -p test_codex_reader.py
       - run: python -B -X utf8 -m unittest discover -s sync -p test_health.py
       - run: python -B -X utf8 -m unittest discover -s sync -p test_release.py
       - run: node --test tools/test-desktop-paste.cjs
