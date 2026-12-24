@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { defineSettings, type PluginAgentSnapshot } from "@getpaseo/plugin";
 import {
@@ -13,9 +13,9 @@ import { quotaView } from "../shared/quota";
 import { QuotaPanel } from "./quota";
 import { ManagePanel } from "./manage";
 import { contextMenu } from "./web";
-import { SyncSummary } from "./sync";
+import { SyncSummary, type ManualSync } from "./sync";
 import { syncMaxAge, type CodexChecks, type Health } from "../shared/sync";
-import { casual, emptyProjectArchive, view, type Target } from "../shared/manage";
+import { casual, emptyProjectArchive, syncNow, view, type Target } from "../shared/manage";
 
 const preferences = defineSettings({
   id: "session-layout", version: 1, scope: "device",
@@ -27,43 +27,88 @@ const preferences = defineSettings({
 
 function useShelf(hosts:readonly {serverId:string;status:string}[], refresh:number) {
   const request=useRpc(view);
+  const invoke=useRpc(syncNow);
   const online=hosts.filter(h=>h.status==="online").map(h=>h.serverId).sort().join(",");
   const [byHost,setByHost]=useState<Record<string,{items:Scope[];sync?:Health}>>({});
   const [checks,setChecks]=useState<Record<string,CodexChecks>>({});
   const [errors,setErrors]=useState<Record<string,boolean>>({});
+  const [manual,setManual]=useState<Record<string,ManualSync>>({});
+  const pending=useRef(new Map<string,ReturnType<typeof setTimeout>>()).current;
+  const refreshHost=useRef<(id:string,verified:boolean)=>void>(()=>{});
   useEffect(()=>{
-    let round=0;
+    const ids=online.split(",").filter(Boolean);
+    const reads=new Map<string,symbol>();
     const expiry=new Map<string,ReturnType<typeof setTimeout>>();
+    for(const [id,timer] of pending) if(!ids.includes(id)) {
+      clearTimeout(timer);
+      pending.delete(id);
+      setManual(old=>{const next={...old};delete next[id];return next;});
+    }
     setChecks({});
     function clear(hostId:string) {
       clearTimeout(expiry.get(hostId));
       setChecks(old=>({...old,[hostId]:{}}));
     }
-    async function read(hostId:string,cycle:number) {
+    async function read(hostId:string,verified=true) {
+      const cycle=Symbol();
+      reads.set(hostId,cycle);
       try {
         const result=await request({hostId});
-        if (cycle!==round) return;
+        if (reads.get(hostId)!==cycle || pending.has(hostId)) return;
         const {codexChecks,...snapshot}=result;
         setByHost(old=>({...old,[hostId]:snapshot}));
         setErrors(old=>({...old,[hostId]:false}));
         const remaining=((snapshot.sync?.lastSuccess??0)+syncMaxAge)*1000-Date.now();
-        if(!codexChecks || remaining<=0) return clear(hostId);
+        if(!verified || !codexChecks || remaining<=0) return clear(hostId);
         clearTimeout(expiry.get(hostId));
         expiry.set(hostId,setTimeout(()=>clear(hostId),remaining));
         setChecks(old=>({...old,[hostId]:codexChecks}));
       } catch {
-        if(cycle!==round) return;
+        if(reads.get(hostId)!==cycle || pending.has(hostId)) return;
         clear(hostId);
         setErrors(old=>({...old,[hostId]:true}));
       }
     }
-    function update(){ round++; for(const id of online.split(",").filter(Boolean)) void read(id,round); }
+    refreshHost.current=(id,verified)=>{if(ids.includes(id)) void read(id,verified);};
+    function update(){
+      if(!pending.size) setManual({});
+      for(const id of ids) if(!pending.has(id)) void read(id);
+    }
     update();
     const timer=setInterval(update,90000);
-    return ()=>{round++;clearInterval(timer);for(const timeout of expiry.values()) clearTimeout(timeout);};
+    return ()=>{reads.clear();clearInterval(timer);for(const timeout of expiry.values()) clearTimeout(timeout);};
   },[online,refresh]);
+  useEffect(()=>()=>{for(const timer of pending.values()) clearTimeout(timer);pending.clear();},[]);
+
+  async function run(hostId:string) {
+    const timer=setTimeout(()=>finish("timeout"),90000);
+    pending.set(hostId,timer);
+    function finish(state:ManualSync) {
+      if(pending.get(hostId)!==timer) return;
+      clearTimeout(timer);
+      pending.delete(hostId);
+      setManual(old=>({...old,[hostId]:state}));
+      refreshHost.current(hostId,state==="done");
+    }
+    try {
+      let result=await invoke({hostId});
+      while(result.state==="pending") {
+        if(pending.get(hostId)!==timer) return;
+        // Omitting the ID starts a new cycle. Follow only this host's original request.
+        result=await invoke({hostId,requestId:result.requestId});
+      }
+      finish(result.state);
+    } catch {finish("failed");}
+  }
+  function syncAll() {
+    if(pending.size || !online) return;
+    const ids=online.split(",");
+    setManual(Object.fromEntries(ids.map(id=>[id,"pending"])));
+    setChecks({});
+    for(const id of ids) void run(id);
+  }
   const markers=useMemo(()=>Object.values(byHost).flatMap(h=>h.items),[byHost]);
-  return {markers,byHost,errors,checks};
+  return {markers,byHost,errors,checks,manual,syncAll};
 }
 
 type Row = { node: TreeNode; depth: number };
@@ -182,7 +227,7 @@ export function SessionSidebar({ theme, layout, active, navigation }: PluginSide
   const archive = useSettings(emptyProjectArchive);
   const shortcuts = archive.status === "ready" ? archive.values.items : [];
   const hosts = useHosts();
-  const {markers,byHost,errors,checks}=useShelf(hosts,refresh);
+  const {markers,byHost,errors,checks,manual,syncAll}=useShelf(hosts,refresh);
   const projects = useProjects({ groupBy: p => ({ key: p.ref.key, title: p.displayName }) });
   const workspaces = useWorkspaces({
     where: w => !w.background && !w.archivingAt,
@@ -315,7 +360,7 @@ export function SessionSidebar({ theme, layout, active, navigation }: PluginSide
       {action("共享额度","Gauge",()=>setQuota(true))}
       {action("归档、隐藏与回收站","Archive",()=>setTarget("archives"))}
     </View>
-    <SyncSummary {...{theme,layout,hosts,byHost,errors}} refresh={()=>setRefresh(x=>x+1)}/>
+    <SyncSummary {...{theme,layout,hosts,byHost,errors,manual}} refresh={syncAll}/>
     {!!failure && <Pressable onPress={()=>setFailure("")}><Text style={{fontSize:size,color:c.statusDanger,padding:8}}>{failure}</Text></Pressable>}
     <FlatList
       key={mode} data={rows} keyExtractor={item => item.node.key} renderItem={render}

@@ -223,8 +223,15 @@ def check_history(agent_id, row):
     return state, queued, past
 
 
-def stable(row, now):
-    return row["ready"] and row["updated"] <= now-STABLE
+def stable(row, now, immediate=False):
+    if not row["ready"]:
+        return False
+    if row["updated"] <= now-STABLE:
+        return True
+    # A fresh native answer can skip the delay only after the projection caught up.
+    return bool(immediate and row["provider"] == "codex" and row["completed"] and row["finals"]
+                and row["finals"][-1][0] == len(row["users"])
+                and not (codex_reader.HOME/"thread-writer-locks"/(row["id"]+".lock")).exists())
 
 
 def available(agent):
@@ -422,7 +429,7 @@ def codex_increment(agent,row,home=None,wrapper_pid=0):
     return json.loads(p.stdout)["state"]
 
 
-def process(row,agent,cycle,config,apply):
+def process(row,agent,cycle,config,apply,immediate=False,checks=None):
     sid,provider=row["id"],row["provider"]
     origin = provider+":"+sid
     new=not agent
@@ -447,7 +454,7 @@ def process(row,agent,cycle,config,apply):
                 state="review"
         if state=="pending" and provider=="codex" and wrapper_pid is None:
             return "busy"
-    if not stable(row,now):
+    if not stable(row,now,immediate):
         state="busy" if not row["ready"] else "settling"
     if not apply:
         return state
@@ -462,7 +469,7 @@ def process(row,agent,cycle,config,apply):
             return "changed"
         updated=next((r for r in READERS[provider].scan(jobs[provider],config["since"])
                       if r["id"]==sid),None)
-        if not updated or updated!=row or not stable(updated,time.time()):
+        if not updated or updated!=row or not stable(updated,time.time(),immediate):
             return "changed"
         if new:
             if not Path(row["cwd"]).is_dir() or re.search(r"[\r\n,]",row["project"]):
@@ -512,6 +519,8 @@ def process(row,agent,cycle,config,apply):
         badge="matched" if state in {"imported","refreshed"} else state
         if not label(agent,row,badge,new):
             return "review"
+        if provider=="codex" and state=="imported" and checks is not None:
+            checks[agent["id"]]=badge
     return state
 
 
@@ -558,7 +567,7 @@ def place_agy_once(agent, row, config, apply):
     return outcome
 
 
-def cycle(config, apply):
+def cycle(config, apply, immediate=False):
     jobs, excluded=inventory()
     current=live()
     writer_wait=[]
@@ -615,7 +624,7 @@ def cycle(config, apply):
                     result["errors"]["placement:"+sid]=type(exc).__name__
                 result.setdefault("placements",{})[sid]=placement
             try:
-                state=process(row,agent,current,config,apply)
+                state=process(row,agent,current,config,apply,immediate,result["codexChecks"])
             except ActiveWriter:
                 config["retry"][key]=time.time()+300
                 writer_wait.append(key)
@@ -660,7 +669,7 @@ def cycle(config, apply):
     return result
 
 
-def record_status(result, watch, recovered):
+def record_status(result, watch, recovered, request_id=None):
     previous = read_json("status.json")
     if not isinstance(previous, dict):
         previous = {}
@@ -668,28 +677,62 @@ def record_status(result, watch, recovered):
     # Keys containing ':' refer to one thread and have their own retry/review path.
     errors = {key:value for key,value in result["errors"].items() if ":" not in key}
     last = previous.get("lastSuccess", previous.get("finished") if previous.get("errors") == {} else None)
+    result["manualSync"] = ({"id":request_id, "ok":not result["errors"]} if request_id is not None
+                            else previous.get("manualSync"))
     result.update(watch=watch, healthErrors=errors, recoveredAt=recovered or previous.get("recoveredAt"),
                   lastSuccess=last if errors else result["finished"],
                   consecutiveFailures=(failures+1 if type(failures) is int else 1) if errors else 0)
     write_json("status.json", result)
 
 
-def sync_once(since, watch):
+def sync_once(since, watch, request_id=None):
     recovered = None
     try:
         config, restored = load_state(since, True)
         if restored:
             recovered = time.time()
-        result = cycle(config, True)
+        result = cycle(config, True, immediate=request_id is not None)
     except Exception as exc:
         scope = "state" if isinstance(exc, InvalidState) else "storage" if isinstance(exc, OSError) else "host"
         result = {"finished": time.time(), "errors": {scope: type(exc).__name__}}
-        record_status(result, watch, recovered)
+        record_status(result, watch, recovered, request_id)
         if not watch:
             raise
     else:
-        record_status(result, watch, recovered)
+        record_status(result, watch, recovered, request_id)
     return result
+
+
+def wait_for_sync(receipt, deadline):
+    last = receipt["id"] if receipt else 0
+    while True:
+        try:
+            signal = read_json("sync-now.json")
+        except OSError:
+            signal = None
+        request_id = signal.get("id") if isinstance(signal,dict) else None
+        if type(request_id) is int and request_id > last and 0 <= time.time()*1000-request_id <= 120000:
+            return request_id
+        remaining = deadline-time.monotonic()
+        if remaining <= 0:
+            return None
+        time.sleep(min(remaining,0.5))
+
+
+def watch_worker(since):
+    request_id = None
+    while True:
+        try:
+            report = sync_once(since, True, request_id)
+        except OSError:
+            # Retry without releasing the lock or spinning on an unwritable report.
+            time.sleep(INTERVAL)
+            request_id = None
+            continue
+        if request_id is None:
+            deadline = time.monotonic()+INTERVAL
+        # A click during this pass belongs to the next pass, even if the current one succeeded.
+        request_id = wait_for_sync(report["manualSync"], deadline)
 
 
 def main():
@@ -704,13 +747,7 @@ def main():
         handle=(HERE/"worker.lock").open("a+b")
         msvcrt.locking(handle.fileno(),msvcrt.LK_NBLCK,1)
     if args.watch:
-        while True:
-            try:
-                sync_once(args.since, True)
-            except OSError:
-                # The status file may itself be unwritable. Retry without releasing the worker lock.
-                pass
-            time.sleep(INTERVAL)
+        watch_worker(args.since)
     if args.apply:
         report=sync_once(args.since, False)
     else:

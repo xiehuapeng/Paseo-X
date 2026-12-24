@@ -159,20 +159,22 @@ def attachment_matches(native, entry, home):
     return True
 
 
-def _settled(history, sid, file):
+def _projected_status(history, sid, file):
     turn = history.execute("""
         SELECT t.status,t.rollout_end_ordinal,p.next_rollout_ordinal,p.next_rollout_byte_offset
         FROM thread_turns t JOIN thread_history_projection_state p ON t.thread_id=p.thread_id
         WHERE t.thread_id=? ORDER BY t.rollout_ordinal DESC LIMIT 1
     """, (sid,)).fetchone()
     if not turn or turn["status"] not in ("completed", "interrupted", "failed"):
-        return False
+        return None
     end = turn["rollout_end_ordinal"]
     if end is None or turn["next_rollout_ordinal"] <= end:
-        return False
+        return None
     if file.suffix == ".zst":
-        return not file.with_suffix("").exists()
-    return file.stat().st_size == turn["next_rollout_byte_offset"]
+        complete = not file.with_suffix("").exists()
+    else:
+        complete = file.stat().st_size == turn["next_rollout_byte_offset"]
+    return turn["status"] if complete else None
 
 
 def scan(known, since):
@@ -243,11 +245,13 @@ def scan(known, since):
             users, human, prompts, finals = _messages(history, sid)
             if not users or (new and not human):
                 continue
+            status = _projected_status(history, sid, file)
             result.append({
                 "id": sid, "provider": "codex", "project": project, "cwd": str(cwd),
                 "title": (r["name"] or r["title"] or "").strip(),
                 "created": float(r["created"]), "updated": max(r["updated"], file.stat().st_mtime),
-                "ready": sid not in queued and _settled(history, sid, file), "users": users,
+                "ready": sid not in queued and status is not None, "users": users,
+                "completed": status == "completed",
                 "codex_prompts": prompts, "placement": placement, "finals": finals,
                 "archived_at": r["archived_at"],
             })

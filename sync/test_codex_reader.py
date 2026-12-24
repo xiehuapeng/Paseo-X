@@ -280,6 +280,32 @@ class CodexReader(unittest.TestCase):
         self.update("queue_1.sqlite", "INSERT INTO queued_items VALUES ('s')")
         self.assertFalse(codex_reader.scan(set(), 0)[0]["ready"])
 
+    def test_manual_sync_shortens_only_completed_unlocked_turns(self):
+        def immediate():
+            row, = codex_reader.scan(set(),0)
+            now = row["updated"]+1
+            self.assertFalse(sync.stable(row,now))
+            return sync.stable(row,now,True)
+
+        self.assertTrue(immediate())
+        locks = self.root/"thread-writer-locks"
+        locks.mkdir()
+        (locks/"s.lock").touch()
+        self.assertFalse(immediate())
+        (locks/"s.lock").unlink()
+        self.update("queue_1.sqlite", "INSERT INTO queued_items VALUES ('s')")
+        self.assertFalse(immediate())
+        self.update("queue_1.sqlite", "DELETE FROM queued_items")
+        for state in ("failed","interrupted","inProgress"):
+            self.update("thread_history_1.sqlite","UPDATE thread_turns SET status=?",(state,))
+            self.assertFalse(immediate())
+        self.update("thread_history_1.sqlite","UPDATE thread_turns SET status='completed'")
+        self.path.write_bytes(b"{}\n{}\n")
+        self.assertFalse(immediate())
+        self.path.write_bytes(b"{}\n")
+        self.update("thread_history_1.sqlite","DELETE FROM thread_items WHERE item_id='answer'")
+        self.assertFalse(immediate())
+
     def test_projectless_and_compressed_projection(self):
         self.settings["thread-project-assignments"] = {}
         self.save_settings()

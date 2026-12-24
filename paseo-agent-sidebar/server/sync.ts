@@ -1,17 +1,22 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { setTimeout as sleep } from "node:timers/promises";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import type { RpcOutput } from "@getpaseo/plugin";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
+import type { syncNow } from "../shared/manage";
 import { z } from "zod";
 import { codexChecks, syncMaxAge, syncMessage, warning, type CodexChecks, type Health } from "../shared/sync.ts";
 import { hosts } from "./hosts.ts";
 
+const wake = z.object({id:z.number().int().positive()});
 const report = z.object({
   finished:z.number().positive(), errors:z.record(z.string(),z.unknown()),
   healthErrors:z.record(z.string(),z.unknown()).optional(),
   counts:z.record(z.string(),z.record(z.string(),z.number().int().nonnegative())).optional(),
   writerBusy:z.number().int().nonnegative().optional(),
   codexChecks:codexChecks.optional(),
+  manualSync:wake.extend({ok:z.boolean()}).nullish(),
   watch:z.boolean().optional(), lastSuccess:z.number().positive().nullish(),
   recoveredAt:z.number().positive().nullish(),
 });
@@ -42,7 +47,7 @@ export function codexArchiveRows(hostId:string, manual:readonly {kind:string;id:
 }
 
 export function readSync(dir=syncDirectory(), now=Date.now()/1000):
-  {health?:Health; watch?:boolean; codexChecks?:CodexChecks} {
+  {health?:Health; watch?:boolean; codexChecks?:CodexChecks; manualSync?:z.infer<typeof report>["manualSync"]} {
   const file=join(dir,"status.json");
   if(!existsSync(file) && !existsSync(join(dir,"state.json"))) return {};
   try {
@@ -65,9 +70,36 @@ export function readSync(dir=syncDirectory(), now=Date.now()/1000):
     pending.busy=Math.max(0,pending.busy-pending.writerBusy);
     if(Object.values(pending).some(Boolean)) health.pending=pending;
     const checks=r.watch!==undefined && !failed && now-r.finished<syncMaxAge ? r.codexChecks : undefined;
-    return {watch:r.watch===true,health,codexChecks:checks};
+    return {watch:r.watch===true,health,codexChecks:checks,manualSync:r.manualSync};
   } catch {
     return {health:{status:"unreadable",lastSuccess:null}};
+  }
+}
+
+// Only the host's existing watch process writes history. A poll with an ID never queues work.
+export async function requestSync(requestId?:number,dir=syncDirectory(),waitMs=4000):Promise<RpcOutput<typeof syncNow>> {
+  const now=Date.now();
+  let status=readSync(dir);
+  if(!status.watch || status.manualSync===undefined || status.health?.status==="stale") return {state:"unavailable"};
+  if(requestId===undefined) {
+    const path=join(dir,"sync-now.json");
+    const last=status.manualSync?.id??0;
+    const pending=existsSync(path)?wake.parse(JSON.parse(readFileSync(path,"utf8"))).id:0;
+    if(pending>last && pending>now-120000 && pending<=now) {
+      requestId=pending;
+    } else {
+      requestId=Math.max(now,last+1);
+      writeFileSync(path+".tmp",JSON.stringify({id:requestId}),{mode:0o600});
+      renameSync(path+".tmp",path);
+    }
+  }
+  while(true) {
+    const ack=status.manualSync;
+    if(ack && ack.id===requestId) return {state:ack.ok?"done":"failed"};
+    if(ack && ack.id>requestId) return {state:"failed"};
+    if(Date.now()-now>=waitMs) return {state:"pending",requestId};
+    await sleep(250);
+    status=readSync(dir);
   }
 }
 

@@ -23,7 +23,7 @@ The demo renders the sidebar components in an isolated web preview with sample d
 
 Start a code review on your workstation, then open the Hosts view on your laptop to follow the same session on the workstation. Each host keeps its own accounts, working directories and native session database. Hosts exchange usage snapshots only for matching accounts.
 
-**x.7 development build** — Browse [session files](docs/portable.md#preview-en) on paired clients. With [native sync](docs/portable.md#codex-sync-en) enabled, linked sessions follow Codex archive and restore actions. A green check confirms matching prompts and final answers for completed turns. These updates are exclusive to the development build.
+**x.7 development build** — Browse [session files](docs/portable.md#preview-en) on paired clients. Enable [native sync](docs/portable.md#codex-sync-en) and tap **同步检查** to sync connected hosts on demand. Linked sessions follow Codex archive and restore actions. A green check confirms matching prompts and final answers for completed turns. These updates are exclusive to the development build.
 
 ## Install on Windows
 

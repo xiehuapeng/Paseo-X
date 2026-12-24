@@ -43,6 +43,15 @@ export const view = defineRpc({
     items:z.array(target.extend({bucket:marker.shape.bucket})), sync:health.optional(), codexChecks:codexChecks.optional(),
   }),
 });
+const requestId=z.number().int().positive();
+export const syncNow = defineRpc({
+  name:"sidebar.sync-now",
+  input:host.extend({requestId:requestId.optional()}),
+  output:z.discriminatedUnion("state",[
+    z.object({state:z.literal("pending"),requestId}),
+    z.object({state:z.enum(["done","failed","unavailable"])}),
+  ]),
+});
 export const casual = defineRpc({
   name:"sidebar.casual", input:host, output:z.object({id:z.string()}),
 });

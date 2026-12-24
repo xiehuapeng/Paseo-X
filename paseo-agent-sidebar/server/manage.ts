@@ -1,5 +1,5 @@
 import {hosts,localEndpoint,endpoint} from "./hosts";
-import { codexArchiveRows, readSync } from "./sync";
+import { codexArchiveRows, readSync, requestSync } from "./sync";
 import { createHash, randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { mkdirSync } from "node:fs";
@@ -7,7 +7,7 @@ import { join, relative } from "node:path";
 import { projectLinks } from "../shared/project-links";
 import { createHostClient } from "@getpaseo/client/node";
 import type { RpcInput, RpcOutput } from "@getpaseo/plugin";
-import { assign, casual, archives, manage, marker, view, type Marker, type Target } from "../shared/manage";
+import { assign, casual, archives, manage, marker, syncNow, view, type Marker, type Target } from "../shared/manage";
 import { release } from "../shared/release";
 import { releaseOnHost } from "./release";
 import { month, readShelf, replace, same, serialized, type Saved } from "./shelf";
@@ -87,6 +87,10 @@ export function listView(input:RpcInput<typeof view>) {
     const items=archiveRows(input.hostId).map(({id,hostId,kind,bucket,provider})=>({id,hostId,kind,bucket,provider}));
     return {items,sync,codexChecks};
   },{name:view.name,input});
+}
+
+export function syncHost(input:RpcInput<typeof syncNow>) {
+  return atHost(input.hostId,()=>requestSync(input.requestId),{name:syncNow.name,input});
 }
 
 export function releaseAgent(input:RpcInput<typeof release>) {

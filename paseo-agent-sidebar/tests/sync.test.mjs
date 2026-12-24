@@ -113,34 +113,52 @@ test("a recent successful host report alone can supply Codex checks",t=>{
   }
 });
 
-test("Codex badges follow only fresh, host-specific reads and clear on failure or expiry",async()=>{
+function shelfFixture(){
   const source=readFileSync(new URL("../client/sidebar.tsx",import.meta.url),"utf8");
   const {outputText}=ts.transpileModule(source+"\nexport {Session,useShelf};",{compilerOptions:{
     module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}});
-  let cursor=0,started=false,stop,poll,provider="codex";
-  const state=[], timers=new Map(), replies={};
+  let cursor=0,interval,provider="codex";
+  const state=[], effects=[], timers=new Map(), replies={}, requests=[], views=[];
   const jsx=(type,props)=>({type,...props});
   const modules={
-    zod:{z},"@getpaseo/plugin":{defineSettings:s=>s},"../shared/sync":sync,"../shared/manage":{view},
+    zod:{z},"@getpaseo/plugin":{defineSettings:s=>s},"../shared/sync":sync,"../shared/manage":manage,
     "react/jsx-runtime":{jsx,jsxs:jsx},"react-native":{Text:"Text"},
     react:{
-      useMemo:fn=>fn(),useEffect:fn=>{if(!started){stop=fn();started=true;}},
+      useMemo:fn=>fn(),useRef:value=>state[cursor++]??={current:value},
+      useEffect(fn,deps){
+        const n=cursor++;
+        if(effects[n]?.deps.every((d,i)=>d===deps[i]))return;
+        effects[n]?.stop();
+        effects[n]={deps,stop:fn()};
+      },
       useState(initial){const n=cursor++;return [state[n]??=initial,v=>state[n]=typeof v==="function"?v(state[n]):v];},
     },
     "@getpaseo/plugin/client":{
       useAgent:(_,select)=>select({provider,labels:{nativeSync:"matched"},metadata:{},title:"A"}),
-      useRpc:()=>async({hostId})=>view.output.parse(replies[hostId]),
+      useRpc:rpc=>rpc===view?async({hostId})=>{
+        views.push(hostId);
+        return view.output.parse(replies[hostId]);
+      }:input=>new Promise((resolve,reject)=>requests.push({input,resolve,reject})),
     },
   };
   const api={};
   new Function("exports","require","setTimeout","clearTimeout","setInterval","clearInterval",outputText)(
-    api,k=>modules[k],(fn,ms)=>{timers.set(fn,ms);return fn;},fn=>timers.delete(fn),fn=>{poll=fn;},()=>{});
+    api,k=>modules[k],(fn,ms)=>{timers.set(fn,ms);return fn;},fn=>timers.delete(fn),(fn,ms)=>{
+      assert.equal(ms,90000);interval=fn;
+    },()=>{});
   const hosts=["one","two"].map(serverId=>({serverId,status:"online"}));
-  const render=()=>{cursor=0;return api.useShelf(hosts,0).checks;};
+  const shelf=()=>{cursor=0;return api.useShelf(hosts,0);};
   const row=codexCheck=>JSON.stringify(api.Session({agent:{id:"a"},theme:{colors:{}},codexCheck}));
   const syncState={status:"ok",lastSuccess:Date.now()/1000};
   replies.one={items:[],sync:syncState,codexChecks:{a:"matched"}};
   replies.two={items:[],sync:syncState,codexChecks:{a:"review"}};
+  return {shelf,row,hosts,replies,views,timers,requests,syncState,poll:()=>interval(),
+    stop:()=>effects.forEach(e=>e.stop()),setProvider:p=>{provider=p;}};
+}
+
+test("Codex badges follow only fresh, host-specific reads and clear on failure or expiry",async()=>{
+  const {shelf,row,replies,timers,syncState,poll,stop,setProvider}=shelfFixture();
+  const render=()=>shelf().checks;
   assert.doesNotMatch(row(render().one?.a),/✓/);
   await Promise.resolve();
   assert.match(row(render().one.a),/最终答复一致/);
@@ -156,9 +174,88 @@ test("Codex badges follow only fresh, host-specific reads and clear on failure o
   poll();
   await Promise.resolve();
   assert.doesNotMatch(row(render().two.a),/✓/);
-  provider="dsh";
+  setProvider("dsh");
   assert.match(row(undefined),/最近核对的用户消息序列一致/);
   stop();
+});
+
+test("manual sync runs once per online host, follows the same request and refreshes each completed view",async()=>{
+  const {shelf,hosts,replies,requests,views,poll,stop}=shelfFixture();
+  hosts.push({serverId:"three",status:"offline"});
+  const {syncAll}=shelf();
+  await Promise.resolve();
+  assert.deepEqual(views,["one","two"]);
+  poll();
+  assert.equal(requests.length,0);
+  syncAll();
+  syncAll();
+  await Promise.resolve();
+  assert.deepEqual(requests.map(r=>r.input),[{hostId:"one"},{hostId:"two"}]);
+  assert.deepEqual(shelf().checks,{});
+  assert.deepEqual(shelf().manual,{one:"pending",two:"pending"});
+  requests[0].resolve({state:"pending",requestId:37});
+  await Promise.resolve();
+  assert.deepEqual(requests[2].input,{hostId:"one",requestId:37});
+  const marker={hostId:"one",kind:"agent",id:"archived",bucket:"archive"};
+  replies.one.items=[marker];
+  replies.one.codexChecks={a:"busy",b:"matched"};
+  requests[2].resolve({state:"done"});
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.deepEqual(views.slice(4),["one"]);
+  assert.deepEqual(shelf().markers,[marker]);
+  assert.deepEqual(shelf().checks,{one:replies.one.codexChecks});
+  assert.deepEqual(shelf().manual,{one:"done",two:"pending"});
+  shelf().syncAll();
+  assert.equal(requests.length,3);
+  requests[1].resolve({state:"unavailable"});
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.deepEqual(views.slice(4),["one","two"]);
+  assert.equal(shelf().manual.two,"unavailable");
+  assert.deepEqual(shelf().checks.two,{});
+  poll();
+  assert.equal(requests.length,3);
+  stop();
+});
+
+test("losing one host during sync keeps the other host's request and drops late polls",async()=>{
+  const {shelf,hosts,requests,views,stop}=shelfFixture();
+  shelf().syncAll();
+  hosts[0].status="offline";
+  shelf();
+  requests[0].resolve({state:"pending",requestId:3});
+  requests[1].resolve({state:"done"});
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(requests.length,2);
+  assert.deepEqual(shelf().manual,{two:"done"});
+  assert.deepEqual(views,["one","two","two"]);
+  shelf().syncAll();
+  assert.deepEqual(requests[2].input,{hostId:"two"});
+  stop();
+});
+
+test("manual sync handles host failures and ignores late results after timeout or unmount",async()=>{
+  const {shelf,requests,timers,views,stop}=shelfFixture();
+  shelf().syncAll();
+  requests[0].reject(Error("transport"));
+  await Promise.resolve();
+  const expired=[...timers.keys()].find(fn=>timers.get(fn)===90000);
+  expired();
+  assert.deepEqual(shelf().manual,{one:"failed",two:"timeout"});
+  shelf().syncAll();
+  requests[1].resolve({state:"pending",requestId:42});
+  requests[2].resolve({state:"failed"});
+  await Promise.resolve();
+  assert.equal(requests.length,4);
+  assert.deepEqual(shelf().manual,{one:"failed",two:"pending"});
+  stop();
+  const reads=views.length;
+  requests[3].resolve({state:"done"});
+  await Promise.resolve();
+  assert.equal(views.length,reads);
+  assert.equal(timers.size,0);
 });
 
 test("sidebar reports only host health and last successful time",t=>{
@@ -233,17 +330,24 @@ test("compact and desktop summary prioritize a failing host and expand on tap",(
   const byHost={a:{sync:{status:"ok",lastSuccess:100}},b:{sync:{status:"state",lastSuccess:60}}};
   for(const compact of [true,false]) {
     open=false;
-    const render=()=>api.SyncSummary({hosts,byHost,errors:{},refresh:()=>refreshes++,
-      theme:{colors:{statusWarning:"orange",foregroundMuted:"grey"}},layout:{compact}});
+    const render=(manual={})=>api.SyncSummary({hosts,byHost,manual,errors:{},refresh:()=>refreshes++,
+      theme:{dark:compact,colors:{statusWarning:"orange",foregroundMuted:compact?"#bbb":"grey"}},layout:{compact}});
     const [button,hidden]=render().children;
     assert.equal(hidden,false);
     assert.match(button.accessibilityLabel,/同步状态损坏 b/);
     assert.equal(button.children[0].color,"orange");
     button.onPress();
     assert.equal(render().children[1].children.length,1);
+    const working=render({a:"pending",b:"failed"}).children[0];
+    assert.match(working.accessibilityLabel,/同步中 a/);
+    assert.equal(working.disabled,true);
+    working.onPress();
+    assert.match(render({b:"failed"}).children[0].accessibilityLabel,/手动同步失败 b/);
+    assert.match(render({a:"timeout"}).children[0].accessibilityLabel,/手动同步超时 a/);
+    assert.match(render({a:"unavailable"}).children[0].accessibilityLabel,/手动同步不可用 a/);
   }
   assert.equal(refreshes,2);
-  const render=(props={})=>api.SyncSummary({hosts,byHost,errors:{},refresh:()=>{},
+  const render=(props={})=>api.SyncSummary({hosts,byHost,manual:{},errors:{},refresh:()=>{},
     theme:{colors:{statusWarning:"orange",foregroundMuted:"grey"}},layout:{compact:true},...props});
   assert.match(render({errors:{a:true}}).children[0].accessibilityLabel,/主机状态未刷新 a/);
   assert.match(render({byHost:{},hosts:[{...hosts[1],status:"offline"}]}).children[0].accessibilityLabel,/主机离线 b/);
@@ -253,4 +357,10 @@ test("compact and desktop summary prioritize a failing host and expand on tap",(
   assert.doesNotMatch(JSON.stringify(render(single)),/待重试/);
   render(single).children[0].onPress();
   assert.match(JSON.stringify(render(single)),/原生写入占用 1 · 待重试 2 · 待核对 1/);
+  assert.match(JSON.stringify(render({...single,manual:{a:"pending"}})),/原生写入占用 1/);
+  open=false;
+  delete byHost.a.sync.pending;
+  render(single).children[0].onPress();
+  byHost.a.sync.pending={busy:1,writerBusy:0,retry:0,review:0};
+  assert.match(JSON.stringify(render({...single,manual:{a:"done"}})),/忙碌 1/);
 });

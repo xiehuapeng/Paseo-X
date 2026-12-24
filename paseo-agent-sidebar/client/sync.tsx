@@ -4,10 +4,14 @@ import type { PluginSidebarViewProps } from "@getpaseo/plugin/client";
 import { Icon, ScrollView } from "@getpaseo/plugin/client/ui";
 import { syncMessage, warning, type Health } from "../shared/sync";
 
+const manualMessage={pending:"同步中",failed:"手动同步失败",unavailable:"手动同步不可用",timeout:"手动同步超时"};
+export type ManualSync=keyof typeof manualMessage|"done";
+
 type Props=Pick<PluginSidebarViewProps,"theme"|"layout"> & {
   hosts:readonly {serverId:string;label:string;status:string}[];
   byHost:Record<string,{sync?:Health}>;
   errors:Record<string,boolean>;
+  manual:Record<string,ManualSync>;
   refresh:()=>void;
 };
 
@@ -18,23 +22,29 @@ function stamp(seconds:number|null) {
   return date+pad(d.getHours())+":"+pad(d.getMinutes());
 }
 
-export function SyncSummary({hosts,byHost,errors,theme,layout,refresh}:Props) {
+export function SyncSummary({hosts,byHost,errors,manual,theme,layout,refresh}:Props) {
   const [open,setOpen]=useState(false);
   const rows=hosts.flatMap(({serverId:id,label,status})=>{
     const sync=byHost[id]?.sync;
+    const state=manual[id];
+    const p=sync?.pending;
+    const detail=p ? [p.writerBusy&&("原生写入占用 "+p.writerBusy),p.busy&&("忙碌 "+p.busy),
+      p.retry&&("待重试 "+p.retry),p.review&&("待核对 "+p.review)].filter(Boolean).join(" · ") : "";
+    if(status==="online" && state && state!=="done") {
+      return [{id,label,detail,bad:state!=="pending",time:sync?stamp(sync.lastSuccess):"—",
+        message:manualMessage[state]}];
+    }
     if(status!=="online" || errors[id]) {
       const offline=status==="offline"||status==="error";
       return [{id,label,detail:"",bad:offline||!!errors[id],time:sync?stamp(sync.lastSuccess):"—",
         message:offline?"主机离线":errors[id]?"主机状态未刷新":"等待连接"}];
     }
     if(!sync) return [];
-    const p=sync.pending;
-    const detail=p ? [p.writerBusy&&("原生写入占用 "+p.writerBusy),p.busy&&("忙碌 "+p.busy),
-      p.retry&&("待重试 "+p.retry),p.review&&("待核对 "+p.review)].filter(Boolean).join(" · ") : "";
     return [{id,label,detail,bad:warning(sync.status),time:stamp(sync.lastSuccess),message:syncMessage[sync.status]}];
   });
   if(!rows.length) return null;
-  const first=rows.find(r=>r.bad)??rows[0];
+  const running=rows.find(r=>manual[r.id]==="pending" && !r.bad);
+  const first=running??rows.find(r=>r.bad)??rows[0];
   const expandable=rows.length>1 || !!first.detail;
   const c=theme.colors,size=theme.fontSize?.sm??12;
   const line=(row:typeof first,showHost:boolean)=>{
@@ -47,11 +57,12 @@ export function SyncSummary({hosts,byHost,errors,theme,layout,refresh}:Props) {
     </View>;
   };
   return <View style={{paddingHorizontal:12}}>
-    <Pressable accessibilityRole="button" accessibilityState={expandable?{expanded:open}:{}}
-      accessibilityLabel={first.message+" "+first.label+" "+first.time+"，刷新同步状态"}
-      onPress={()=>{refresh();setOpen(expandable && !open)}}
+    <Pressable accessibilityRole="button" disabled={!!running}
+      accessibilityState={{expanded:expandable?open:undefined,busy:!!running,disabled:!!running}}
+      accessibilityLabel={first.message+" "+first.label+" "+first.time+(running?"":"，立即同步")}
+      onPress={()=>{if(!running){refresh();setOpen(!expandable || !open);}}}
       style={{minHeight:layout.compact?40:28,flexDirection:"row",alignItems:"center",gap:6}}>
-      <Icon name={first.bad?"TriangleAlert":"RefreshCw"} size={14}
+      <Icon name={running?"Clock":first.bad?"TriangleAlert":"RefreshCw"} size={14}
         color={first.bad?c.statusWarning:c.foregroundMuted}/>
       {line(first,hosts.length>1)}
       {expandable && <Icon name={open?"ChevronUp":"ChevronDown"} color={c.foregroundMuted} size={14}/>}

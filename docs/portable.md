@@ -23,6 +23,10 @@
 
 在每台原主机上同时升级侧栏和同步任务。已使用独立 `Paseo-SessionSync` 任务的主机，按下方「后台与同步恢复」执行 `upgrade-sync`。新装主机启用 `background sync-on` 即可。
 
+点击侧栏「同步检查」，各在线主机会并行唤醒自己的后台同步任务。每台主机完成后，侧栏自动更新会话列表、归档和绿勾。显示「同步中」时无需再点。遇到「手动同步不可用」，请检查该主机的侧栏和后台任务是否都已升级，任务是否正在运行。
+
+已结束且索引完整的 Codex 会话，核对最终答复并确认无写入占用后，手动同步可跳过通常的 65 秒等待。正在生成回复、有排队消息或仍被占用的会话会延后处理。超过 90 秒未收到确认时，侧栏提示超时，后台任务继续运行。
+
 已绑定的会话在 Codex 归档后，同步器先补齐能确认的末尾缺失内容，逐条核对提问和已完成轮次的最终答复。核对成功后，侧栏将会话移入归档。在 Codex 中恢复后，侧栏会在后续同步中重新显示它。Paseo 手动设置的隐藏、归档和回收站状态优先。
 
 绿勾表示最近一次核对一致。核对结果超过 5 分钟、主机离线或缺少记录时，绿勾消失。历史中间存在缺口或答复冲突时保留原记录，等待复核。侧栏约每 90 秒更新一次。
@@ -132,6 +136,10 @@ Open **会话文件** below the chat or from the panel menu to browse images, pl
 ### Codex sync in the x.7 development build
 
 Update both the sidebar and sync worker on each original host. Use `upgrade-sync` as described below for an existing standalone worker, or enable `background sync-on` on a fresh install.
+
+Tap **同步检查** to wake the sync workers on connected hosts in parallel. The sidebar updates each host’s sessions, archive and checks as its worker finishes. If manual sync is unavailable, verify that the host runs the updated sidebar and background worker. The sidebar stops waiting after 90 seconds while the worker continues.
+
+For a completed, fully indexed Codex turn with a final answer and no writer lock, a manual run can skip the usual 65-second delay. Active, queued or occupied sessions wait for a later pass.
 
 When you archive a linked session in Codex, the worker appends verified missing history at the end and checks the prompts and completed turns’ final answers before moving the session to the sidebar archive. Restore it in Codex to bring it back after sync. Manual hide, archive and trash choices in Paseo take precedence. Conflicting answers and gaps in earlier turns need review. The sidebar refreshes every 90 seconds and clears the green check when a host disconnects, a check is missing or its result is five minutes old.
 
