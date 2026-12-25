@@ -9,6 +9,7 @@ const dsh = process.env.DSH_APP_DIR || join(programs, 'DeepSeek Harness');
 const commands = {
   agydesktop: [process.env.AGY_APP_EXE || join(local,'agy','bin','agy.exe'), 'acp', '--app-data-dir', 'antigravity'],
   traecli: [join(programs,'TraeCLI','bin','traex.exe'), 'acp', 'serve'],
+  doubao: [join(local,'doubao_cli','app','current','doubao.exe'), 'acp', 'serve'],
   dsh: [join(dsh,'DeepSeek Harness.exe'), '--expose-internals',
     join(dsh, 'resources/app/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js'),
     '--profile', 'acp', '--patch', join(__dirname,'dsh-model.yml')],
@@ -34,6 +35,7 @@ const opening = new Set();
 const restored = new Map();
 const send = msg => process.stdout.write(JSON.stringify(msg)+'\n');
 const answer = (id,result) => send({jsonrpc:'2.0',id,result});
+const doubao = provider==='doubao' ? require('./doubao.cjs')(binary,send,answer) : null;
 const input = createInterface({input:process.stdin,crlfDelay:Infinity});
 const output = createInterface({input:child.stdout,crlfDelay:Infinity});
 const pending = new Map();
@@ -54,12 +56,15 @@ const idle = provider==='dsh' ? require('./dsh-idle.cjs')(
 input.on('line',line=>{
   const msg=JSON.parse(line);
   // Paseo uses session/new for catalog discovery. Never allocate a durable chat for this.
-  if(probe && msg.method==='session/new')
+  if(probe && msg.method==='session/new') {
+    if(doubao)return doubao.catalog(msg.id);
     return answer(msg.id,{sessionId:'paseo-catalog',...catalog.load(),...(official?{configOptions:catalogOptions()}: {})});
+  }
   if(probe && msg.params?.sessionId==='paseo-catalog') {
     if (msg.id != null) answer(msg.id,official?{configOptions:catalogOptions(msg.params.value)}:{});
     return;
   }
+  if(doubao && msg.params?.sessionId?.startsWith('dbw-'))return doubao.handle(msg);
   if(!probe && (msg.method==='session/new'||msg.method==='session/load'))opening.add(msg.id);
   if(!probe && env.PASEO_AGENT_ID && ['dsh','agydesktop'].includes(provider)) {
     try {
@@ -148,5 +153,5 @@ output.on('line',line=>{
   }
   send(msg);
 });
-input.on('close',()=>child.stdin.end());
+input.on('close',()=>{doubao?.cancel();child.stdin.end()});
 child.on('close',code=>{process.exitCode=code??1;input.close();process.stdin.unref?.()});

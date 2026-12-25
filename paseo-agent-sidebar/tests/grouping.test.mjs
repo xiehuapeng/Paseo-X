@@ -55,6 +55,29 @@ test("项目行传递 Agent，项目视图保持真实项目的全局范围", ()
   assert.equal(project[0].provider,undefined);
 });
 
+test("豆包工作按独立提供方分组，保留新建会话使用的 ID", () => {
+  const tree = buildTree({ ...input, byProvider: [group("doubao", [first, second, third])] }, "provider");
+  const row = tree.find(node => node.id === "doubao");
+  assert.equal(row.label, "豆包工作");
+  assert.equal(row.count, 3);
+  assert.equal(row.children[0].children[0].provider, "doubao");
+});
+
+test("豆包同目录的多个原生分组不暴露整个目录的管理操作", () => {
+  const data={...input, byProvider:[group("doubao",[first,third,second])],
+    byNativeProject:[group("项目甲",[first]),group("项目乙",[third])]};
+  for(const mode of ["host","provider","project"]) {
+    const tree=buildTree(data,mode);
+    const groups=mode==="project" ? tree : mode==="provider"
+      ? tree.find(n=>n.id==="doubao").children.find(n=>n.id==="one").children
+      : tree.find(n=>n.id==="one").children.find(n=>n.id==="doubao").children;
+    const virtual=groups.filter(n=>n.label.startsWith("项目"));
+    assert.equal(virtual.length,2);
+    assert.ok(virtual.every(n=>!n.project && !n.targets && n.count===1));
+    assert.deepEqual(leaves(virtual),[first,third]);
+  }
+});
+
 test("各视图保留跨主机同名会话、混用 Agent 的工作区与纯终端，且每项只出现一次", () => {
   for (const mode of Object.keys(modes)) {
     const rows = leaves(buildTree(input, mode));

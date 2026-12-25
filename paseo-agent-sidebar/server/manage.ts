@@ -83,9 +83,9 @@ function archiveRows(hostId:string): (Marker & {source?:"codex"})[] {
 
 export function listView(input:RpcInput<typeof view>) {
   return atHost(input.hostId,async()=>{
-    const {health:sync,codexChecks}=readSync();
+    const {health:sync,codexChecks,doubaoPartial,doubaoGaps}=readSync();
     const items=archiveRows(input.hostId).map(({id,hostId,kind,bucket,provider})=>({id,hostId,kind,bucket,provider}));
-    return {items,sync,codexChecks};
+    return {items,sync,codexChecks,doubaoPartial,doubaoGaps};
   },{name:view.name,input});
 }
 

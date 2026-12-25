@@ -10,6 +10,7 @@ import re
 import shutil
 import sqlite3
 import subprocess
+import sys
 import time
 from collections import Counter
 from contextlib import closing
@@ -84,9 +85,13 @@ def cli(*args):
 
 def inventory():
     by_provider = {k: {} for k in READERS}
+    by_provider["doubao"] = {}
     excluded = set()
     for path in (HOME / "agents").glob("**/*.json"):
         agent = json.loads(path.read_text("utf-8-sig"))
+        for previous in agent.get("previousSessions") or []:
+            if previous["provider"]=="doubao" and previous.get("sessionId"):
+                excluded.add(("doubao",previous["sessionId"]))
         provider = agent["provider"]
         if provider not in by_provider:
             continue
@@ -171,19 +176,37 @@ def conversation(agent_id, row=None, current=True, *, answers=None):
                         continue
                     scope,seq = positions[index]
                     until = positions[index+1][1] if index+1 in positions else end
-                    final = db.execute("""
+                    parts = db.execute("""
                         SELECT seq_start,row FROM timeline_rows
                         WHERE scope_id=? AND seq_start>? AND seq_start<? AND retired_by IS NULL
                           AND item_type='assistant_message' AND json_extract(row,'$.item.messageId')=?
-                    """, (scope,seq,until,mid)).fetchone()
-                    if final:
-                        item = json.loads(final[1])["item"]
+                        ORDER BY seq_start
+                    """, (scope,seq,until,mid)).fetchall()
+                    if not parts:
+                        continue
+                    if len(parts)>1:
+                        # Sequence numbers can have gaps. Only adjacent live rows form one reply.
+                        count = db.execute("""
+                            SELECT count(*) FROM timeline_rows WHERE scope_id=? AND retired_by IS NULL
+                              AND seq_start BETWEEN ? AND ?
+                        """, (scope,parts[0][0],parts[-1][0])).fetchone()[0]
+                        if count!=len(parts):
+                            return None, False
+                    text = []
+                    previous = None
+                    for part_seq,raw in parts:
+                        entry = json.loads(raw)
+                        source = (entry.get("turnId"),entry.get("provider"))
+                        if previous is not None and source!=previous:
+                            return None, False
+                        previous = source
+                        text.append(entry["item"].get("text") or "")
                         chunks = db.execute("""
                             SELECT text_json FROM timeline_text
                             WHERE scope_id=? AND seq_start=? ORDER BY seq
-                        """, (scope,final[0]))
-                        text = (item.get("text") or "") + "".join(json.loads(c[0]) for c in chunks)
-                        answers[index,mid] = text
+                        """, (scope,part_seq))
+                        text.extend(json.loads(c[0]) for c in chunks)
+                    answers[index,mid] = "".join(text)
         pending = db.execute("SELECT 1 FROM agent_message_queue_items WHERE recipient_id=? LIMIT 1",
                              (agent_id,)).fetchone()
     return users, bool(pending)
@@ -655,6 +678,12 @@ def cycle(config, apply, immediate=False):
                     result["errors"]["placement:"+sid] = type(exc).__name__
                 result.setdefault("placements", {})[sid] = placement
         result["counts"][provider]=dict(counts)
+    if (HERE/"doubao.json").is_file():
+        try:
+            import doubao_reader
+            doubao_reader.cycle(sys.modules[__name__],config,current,result,apply,manual,immediate)
+        except Exception as exc:
+            result["errors"]["doubao"]=type(exc).__name__
     result["finished"]=time.time()
     result["writerBusy"]=len(writer_wait)
     if apply:

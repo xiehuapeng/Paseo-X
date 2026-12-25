@@ -39,7 +39,7 @@ export function assignmentGroup(a: Pick<PluginAgentSnapshot,"metadata"|"provider
 export const providerNames: Record<string, string> = {
   codex: "Codex", museai: "Muse.ai", muse: "Muse Code", claude: "Claude Code",
   agydesktop: "反重力", antigravity: "反重力 CLI", dsh: "DeepSeek Harness", traecli: "TRAE",
-  opencode: "OpenCode", copilot: "GitHub Copilot", pi: "Pi",
+  doubao: "豆包工作", opencode: "OpenCode", copilot: "GitHub Copilot", pi: "Pi",
 };
 
 type Section = {
@@ -184,13 +184,15 @@ export function buildTree(input: Input, mode: Mode): TreeNode[] {
     const isChat=id==="codex" && native==="随便聊";
     if(isChat) emptyChats.delete(ref.hostId);
     const name=native || target?.title || linked?.id;
+    // Doubao project labels share one working directory. Its menu acts on every chat there.
+    const projectRef=native && id==="doubao" ? undefined : linked ?? original.project;
     const project:Section = isChat ? { ...original,...chat(ref.hostId) } : name ? {
-      kind:"project",project:linked ?? original.project, id:native ? JSON.stringify(["native",ref.hostId,native]) : target!.key,
+      kind:"project",project:projectRef, id:native ? JSON.stringify(["native",ref.hostId,native]) : target!.key,
       label:showProjectHost ? name+" · "+(hosts.get(ref.hostId)||ref.hostId) : name,
     } : original;
     const path = mode === "recent" || (mode === "project" && isChat) ? [] : branch(ref.hostId, id);
-    if (mode === "project") path.unshift(project);
-    else if (mode !== "recent") path.push({...project,provider:id});
+    if (mode === "project") path.unshift({...project,hostId:ref.hostId});
+    else if (mode !== "recent") path.push({...project,hostId:ref.hostId,provider:id});
     append(path, { kind: "agent", key: ref.key, ref, provider: id, linked:!!linked });
   }
   if(mode!=="recent") for(const hostId of emptyChats) {

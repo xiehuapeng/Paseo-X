@@ -35,6 +35,9 @@ class Installer(unittest.TestCase):
         for file in ("paseo-plugin.json","index.client.tsx","index.server.ts","worker/office.py","worker/render.py"):
             self.assertTrue((preview/file).is_file(), file)
         self.assertEqual((preview/"worker/python-path.txt").read_text("utf8"),sys.executable)
+        for file in ("acp/bridge.cjs","acp/doubao.cjs","sync/doubao_reader.py","sync/doubao_projects.py","sync/doubao-history.cjs"):
+            self.assertTrue((side.parent/file).is_file(), file)
+        self.assertEqual((side.parent/"sync/python-path.txt").read_text("utf8"),sys.executable)
         for file in ("node_modules","tests","worker/vendor","worker/__pycache__","worker/test_render.py"):
             self.assertFalse((preview/file).exists(), file)
         current = read(self.home/"paseo-x/install.json")[-1]
@@ -98,6 +101,12 @@ class Installer(unittest.TestCase):
             self.home.joinpath(name).write_bytes(incoming.replace(b"\r\n",b"\n").replace(b"\n",b"\r\n"))
         upgrade_sync(self.home, source)
         self.assertFalse((self.home/"backups").exists())
+        for name in ("doubao_projects.py","doubao_reader.py","doubao-history.cjs"):
+            self.assertEqual((self.home/name).read_bytes(),source.with_name(name).read_bytes())
+        (self.home/"doubao_projects.py").write_text("# local version")
+        with self.assertRaises(ValueError):
+            upgrade_sync(self.home,source)
+        self.assertEqual((self.home/"doubao_projects.py").read_text(),"# local version")
 
     def test_unknown_worker_is_not_replaced(self):
         script = self.home/"sync.py"

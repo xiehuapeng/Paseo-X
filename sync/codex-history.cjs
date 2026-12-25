@@ -10,8 +10,9 @@ const sameText=(text,native)=>native!==undefined && (text===native || text==='\n
 
 function checkPrefix(rows, prompts, finals) {
   const replies=[];
+  const finalAt=new Map(Array.from(finals,([index,{entry}])=>[entry.item.messageId,index]));
   let rejectedTail=false;
-  for (const {item,providerMessageId,providerPromptText,rejected} of rows) {
+  for (const [i,{item,providerMessageId,providerPromptText,rejected,turnId,provider}] of rows.entries()) {
     if (item.type==='user_message') {
       rejectedTail=!!rejected;
       if (rejected) continue;
@@ -19,8 +20,20 @@ function checkPrefix(rows, prompts, finals) {
       if (!prompt || !prompt.messageId || (providerMessageId??item.messageId)!==prompt.messageId ||
           (providerPromptText??item.text)!==prompt.text || (item.clientMessageId && !providerMessageId)) return;
       replies.push([]);
-    } else if (item.type==='assistant_message' && replies.length) {
-      replies.at(-1).push(item);
+    } else if (item.type==='assistant_message') {
+      const index=finalAt.get(item.messageId);
+      if (index!==undefined && index!==replies.length) return;
+      if (!replies.length) continue;
+      const stored=replies.at(-1);
+      if (index!==undefined && stored.at(-1)?.messageId===item.messageId) {
+        // A streamed final can span consecutive visible rows even with a gap in sequence numbers.
+        const previous=rows[i-1];
+        if (previous.item.type!=='assistant_message' || previous.turnId!==turnId ||
+            previous.provider!==provider) return;
+        stored.at(-1).text+=item.text;
+      } else {
+        stored.push({...item});
+      }
     }
   }
   const count=replies.length;

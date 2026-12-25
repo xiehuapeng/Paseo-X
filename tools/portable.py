@@ -140,6 +140,7 @@ def deploy(home, action, cli=None, antigravity=False):
             if file.suffix in (".py",".cjs") and not file.name.startswith("test_"):
                 shutil.copy2(file,dest/"sync"/file.name)
         (dest/"sync/python-path.txt").write_text(sys.executable,"utf8")
+        shutil.copytree(SRC/"acp",dest/"acp",ignore=shutil.ignore_patterns("*.json","*.yml"))
         extra = {}
         if antigravity:
             providers=cfg.setdefault("agents",{}).setdefault("providers",{})
@@ -149,7 +150,6 @@ def deploy(home, action, cli=None, antigravity=False):
             exe=Path(os.environ["LOCALAPPDATA"])/"agy/bin/agy.exe"
             if not exe.is_file() or not shutil.which("node"):
                 raise ValueError("Antigravity Desktop and Node are required")
-            shutil.copytree(SRC/"acp",dest/"acp",ignore=shutil.ignore_patterns("*.json","*.yml"))
             target=dest/agy_provider.NAME
             agy_provider.build(cli.parents[1],target)
             providers["agydesktop"]={"label":"反重力","command":[shutil.which("node")],"env":{}}

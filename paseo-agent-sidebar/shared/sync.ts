@@ -2,6 +2,10 @@ import { z } from "zod";
 
 export const codexChecks = z.record(z.string(),z.enum(["matched","busy","settling","pending","retry","review"]));
 export type CodexChecks = z.infer<typeof codexChecks>;
+export const doubaoGaps = z.record(z.string(),z.object({
+  noQuestion:z.number().int().nonnegative(), noReply:z.number().int().nonnegative(), scheduled:z.boolean(),
+}));
+export type DoubaoGaps = z.infer<typeof doubaoGaps>;
 export const syncMaxAge = 300;
 
 export const health = z.object({
@@ -9,6 +13,7 @@ export const health = z.object({
   lastSuccess:z.number().nullable(),
   pending:z.object({
     retry:z.number(), review:z.number(), busy:z.number(), writerBusy:z.number(),
+    partial:z.number().optional(), unreadable:z.number().optional(), empty:z.number().optional(),
   }).optional(),
 });
 export type Health = z.infer<typeof health>;

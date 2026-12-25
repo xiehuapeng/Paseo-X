@@ -1,6 +1,6 @@
 import { defineRpc, defineSettings } from "@getpaseo/plugin";
 import { z } from "zod";
-import { codexChecks, health } from "./sync.ts";
+import { codexChecks, doubaoGaps, health } from "./sync.ts";
 
 const host = z.object({ hostId: z.string().min(1) });
 const target = host.extend({
@@ -41,6 +41,7 @@ export const archives = defineRpc({
 export const view = defineRpc({
   name:"sidebar.view", input:host, output:z.object({
     items:z.array(target.extend({bucket:marker.shape.bucket})), sync:health.optional(), codexChecks:codexChecks.optional(),
+    doubaoPartial:z.array(z.string()).optional(), doubaoGaps:doubaoGaps.optional(),
   }),
 });
 const requestId=z.number().int().positive();

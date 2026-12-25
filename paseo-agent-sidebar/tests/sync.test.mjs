@@ -61,7 +61,8 @@ test("sidebar RPC forwards Codex markers and checks from the owning host only",a
   const local=fixture(t),peer=fixture(t),require=createRequire(import.meta.url);
   const report={finished:Date.now()/1000,watch:true,errors:{}};
   local.write({...report,codexChecks:{a:"matched"}});
-  peer.write({...report,codexChecks:{a:"review"}});
+  const doubaoGaps={a:{noQuestion:18,noReply:0,scheduled:true}};
+  peer.write({...report,codexChecks:{a:"review"},doubaoPartial:["a"],doubaoGaps});
   writeFileSync(join(peer.dir,"state.json"),JSON.stringify({
     codexArchives:{b:{threadId:"private",at:"2026-12-23T11:10:11Z",name:"已归档"}},
   }));
@@ -92,6 +93,8 @@ test("sidebar RPC forwards Codex markers and checks from the owning host only",a
   assert.deepEqual(view.output.parse(await proxy.listView({hostId:"local"})).codexChecks,{a:"matched"});
   const result=view.output.parse(await proxy.listView({hostId}));
   assert.deepEqual(result.codexChecks,{a:"review"});
+  assert.deepEqual(result.doubaoPartial,["a"]);
+  assert.deepEqual(result.doubaoGaps,doubaoGaps);
   assert.deepEqual(result.items,[{hostId,kind:"agent",id:"b",bucket:"archive",provider:undefined}]);
   const {rows}=archives.output.parse(await proxy.listArchive({hostId}));
   assert.equal(rows[0].source,"codex");
@@ -102,14 +105,16 @@ test("sidebar RPC forwards Codex markers and checks from the owning host only",a
 test("a recent successful host report alone can supply Codex checks",t=>{
   const {dir,write}=fixture(t);
   const codexChecks={a:"matched",b:"review",c:"settling",d:"pending",e:"retry",f:"busy"};
-  const base={watch:true,finished:2000,errors:{},codexChecks};
+  const base={watch:true,finished:2000,errors:{},codexChecks,doubaoGaps:{b:{noQuestion:1,noReply:0,scheduled:true}}};
   write(base);
   assert.deepEqual(view.output.parse({items:[],...readSync(dir,2100)}).codexChecks,codexChecks);
   assert.equal(readSync(dir,2301).codexChecks,undefined);
+  assert.equal(readSync(dir,2301).doubaoGaps,undefined);
   for(const extra of [{errors:{host:"offline"}},{healthErrors:{codex:"private"}},{watch:undefined},
     {codexChecks:undefined},{codexChecks:{a:"unknown"}}]) {
     write({...base,...extra});
     assert.equal(readSync(dir,2100).codexChecks,undefined);
+    assert.equal(readSync(dir,2100).doubaoGaps,undefined);
   }
 });
 
@@ -313,6 +318,60 @@ test("per-session counts aggregate separately and do not trigger alerts",t=>{
   });
 });
 
+test("豆包按导出情况分别统计，过期后不保留单条核对结果",t=>{
+  const {dir,write}=fixture(t);
+  write({finished:2000,watch:true,errors:{},codexChecks:{verified:"matched",incomplete:"review"},
+    doubaoPartial:["incomplete"],counts:{codex:{review:1},doubao:{matched:1,review:2,partial:1,unreadable:1,empty:2}}});
+  const {health,codexChecks,doubaoPartial}=readSync(dir,2010);
+  assert.deepEqual(view.output.parse({items:[],sync:health}).sync.pending,
+    {busy:0,writerBusy:0,retry:0,review:3,partial:1,unreadable:1,empty:2});
+  assert.equal(codexChecks.verified,"matched");
+  assert.deepEqual(doubaoPartial,["incomplete"]);
+  assert.equal(readSync(dir,2400).codexChecks,undefined);
+  assert.equal(readSync(dir,2400).doubaoPartial,undefined);
+});
+
+test("豆包原文不全仅细分当前主机的待核对状态，兼容旧主机",async()=>{
+  const {shelf,row,replies,stop,setProvider}=shelfFixture();
+  setProvider("doubao");
+  replies.one.codexChecks={a:"review",b:"retry"};
+  replies.one.doubaoPartial=["a","b"];
+  shelf();
+  await Promise.resolve();
+  const {checks}=shelf();
+  assert.match(row(checks.one.a),/原文不全/);
+  assert.match(row(checks.one.b),/待重试/);
+  assert.match(row(checks.two.a),/待核对/);
+  stop();
+});
+
+test("豆包按实际单边记录显示问答数量，不能将任务数当轮数",async()=>{
+  const {shelf,row,replies,stop,setProvider,poll}=shelfFixture();
+  setProvider("doubao");
+  replies.one.codexChecks={a:"review",b:"review",c:"review",d:"retry",e:"review"};
+  replies.one.doubaoPartial=["a","b","c","d","e"];
+  replies.one.doubaoGaps={
+    a:{noQuestion:18,noReply:0,scheduled:true},b:{noQuestion:69,noReply:35,scheduled:false},
+    c:{noQuestion:0,noReply:1,scheduled:false},d:{noQuestion:1,noReply:0,scheduled:false},
+    e:{noQuestion:0,noReply:0,scheduled:true},
+  };
+  shelf();
+  await Promise.resolve();
+  const {checks}=shelf();
+  assert.match(row(checks.one.a),/含定时任务，仅回复 18/);
+  assert.match(row(checks.one.b),/仅问 35 · 仅答 69/);
+  assert.match(row(checks.one.c),/仅提问 1/);
+  assert.match(row(checks.one.d),/待重试/);
+  assert.match(row(checks.one.e),/原文不全/);
+  assert.match(row(checks.two.a),/待核对/);
+  for(const check of Object.values(checks.one)) assert.doesNotMatch(row(check),/✓|仅回复 0|仅提问 0/);
+  delete replies.one.doubaoGaps;
+  poll();
+  await Promise.resolve();
+  assert.match(row(shelf().checks.one.a),/原文不全/);
+  stop();
+});
+
 test("compact and desktop summary prioritize a failing host and expand on tap",()=>{
   const source=readFileSync(new URL("../client/sync.tsx",import.meta.url),"utf8");
   const {outputText}=ts.transpileModule(source,{compilerOptions:{
@@ -358,6 +417,9 @@ test("compact and desktop summary prioritize a failing host and expand on tap",(
   render(single).children[0].onPress();
   assert.match(JSON.stringify(render(single)),/原生写入占用 1 · 待重试 2 · 待核对 1/);
   assert.match(JSON.stringify(render({...single,manual:{a:"pending"}})),/原生写入占用 1/);
+  byHost.a.sync.pending={busy:0,writerBusy:0,retry:0,review:0,partial:3,unreadable:1,empty:2};
+  assert.match(JSON.stringify(render(single)),/原文不全 3 · 导出失败 1 · 无文本 2/);
+  assert.doesNotMatch(JSON.stringify(render(single)),/待核对/);
   open=false;
   delete byHost.a.sync.pending;
   render(single).children[0].onPress();

@@ -3,9 +3,9 @@
 [English](#english)
 
 <a id="preview"></a>
-## x.7 开发版的会话文件
+## x.7 会话文件
 
-使用 `feature/preview-x7` 分支构建的 Windows 包，按下方步骤安装。每台存放文件的主机还要在解压目录执行以下命令。请保持与安装插件时相同的 Python 环境。
+按下文「单机与升级」安装 x.7 正式版。每台存放文件的主机还要在解压目录执行以下命令。请保持与安装插件时相同的 Python 环境。
 
 ```powershell
 .\setup.cmd preview-runtime install
@@ -18,8 +18,14 @@
 
 列表收录回复中可识别的本地链接、路径和已完成的写入或编辑记录，限当前工作区内仍存在的文件。仅通过命令生成且回复里没有路径的文件，可以从工作区文件树打开。Office 转换使用副本，禁用宏和文档更新。插件启动和运行期间每 6 小时清理主机 `~/.paseo/paseo-x/preview-cache` 中超过 24 小时的转换结果。回退插件保留独立预览组件。
 
+## x.7 侧栏排序
+
+「按 Agent」「项目」「主机」默认固定首次显示的顺序。新项目和新会话排在同组末尾。点击侧栏顶部的上下箭头，选「固定顺序」，拖动右侧六点手柄，再点「完成」。项目连同会话一起移动，会话只能在同组内调整。键盘聚焦手柄后也可用上下键移动。
+
+各视图分别保存顺序。「最近」默认按活动时间排列，也可以固定。切回「按活动时间」会暂时停用自定义顺序，重新选「固定顺序」可恢复。设置保存在当前客户端，手机与电脑各自独立。
+
 <a id="codex-sync"></a>
-## x.7 开发版的 Codex 会话同步
+## x.7 Codex 会话同步
 
 在每台原主机上同时升级侧栏和同步任务。已使用独立 `Paseo-SessionSync` 任务的主机，按下方「后台与同步恢复」执行 `upgrade-sync`。新装主机启用 `background sync-on` 即可。
 
@@ -29,18 +35,58 @@
 
 已绑定的会话在 Codex 归档后，同步器先补齐能确认的末尾缺失内容，逐条核对提问和已完成轮次的最终答复。核对成功后，侧栏将会话移入归档。在 Codex 中恢复后，侧栏会在后续同步中重新显示它。Paseo 手动设置的隐藏、归档和回收站状态优先。
 
-绿勾表示最近一次核对一致。核对结果超过 5 分钟、主机离线或缺少记录时，绿勾消失。历史中间存在缺口或答复冲突时保留原记录，等待复核。侧栏约每 90 秒更新一次。
+绿勾表示最近一次核对一致。同一条回复分段保存时，同步器会按顺序拼接相邻片段后再比对全文。核对结果超过 5 分钟、主机离线或缺少记录时，绿勾消失。历史中间存在缺口或答复冲突时保留原记录，等待复核。侧栏约每 90 秒更新一次。
 
-## x.6 正式版
+<a id="doubao"></a>
+## 豆包工作（Windows x64 试用）
 
-下载 [0.22.1-x.6 正式版](https://github.com/xiehuapeng/Paseo-X/releases/tag/v0.22.1-x.6) 中的 `Paseo-X-0.22.1-x.6-windows-x64.zip` 和同名 `.sha256` 文件。安装时保留本机的会话数据库。
+在执行任务的电脑上[安装并登录豆包 CLI](https://www.doubao.com/work/docs/zh-cn/articles/247733152152-install-cli-agent.md)。已验证版本为 2.41.1。在解压目录运行 `doubao auth status --verify` 和 `node tools/test-doubao.cjs`，确认登录有效且刷新模型不会新建对话。
+
+在 Paseo 配置的 `agents.providers` 下添加一个 `doubao` 条目。请将示例路径换成本机 Node 和已安装的桥接文件绝对路径，保留其他提供方。用 `paseo plugin ls` 找到 `paseo-agent-sidebar`，其同级目录下的 `acp/bridge.cjs` 可调用同版本的同步程序来补全任务提问。升级后请更新此路径。已有同名插件时只启用一个入口。
+
+```json
+{
+  "doubao": {
+    "extends": "acp",
+    "label": "豆包工作",
+    "enabled": true,
+    "command": ["C:/Program Files/nodejs/node.exe", "C:/Paseo-X/acp/bridge.cjs", "doubao"],
+    "options": { "supportsMcpServers": false }
+  }
+}
+```
+
+用 `paseo daemon reload` 加载配置，通过 `paseo provider models doubao` 检查模型。在新建会话时选择对应主机和「豆包工作」。豆包 ACP 仅接受标准输入输出形式的 MCP，此配置关闭了 Paseo 对豆包的 MCP 注入，保留豆包默认工具审批。
+
+需要同步现有历史时，先确认同步任务和桥接均为当前版本。使用旧版独立任务的电脑按下方说明升级同步程序。第一次启用会把当前账号可导出的未归档对话写入本机 Paseo，建议同一账号先只启用一台电脑。选择该任务的状态目录运行一次：
+
+```powershell
+$state = Join-Path $env:USERPROFILE '.paseo/paseo-x/native-sync'
+# 使用独立 Paseo-SessionSync 的旧版安装改用下面一行
+# $state = Join-Path $env:LOCALAPPDATA 'PaseoSetup/sync'
+python sync/doubao_reader.py --enable $state
+```
+
+后台与「同步检查」共用一个读取器。先用当前账号的双向索引核对 ACP 会话和云端编号。没有 ACP 绑定的旧记录通过 CLI 的 `--resume` 沿用原编号，工作目录为用户目录下的 `DoubaoWork/Paseo`，只能发送文字。需交互授予工具权限的操作请在豆包工作中完成。Paseo 新建的会话继续使用 ACP。
+
+豆包 CLI 的会话清单不含项目归属。同步器只读豆包工作桌面端当前账号的本机缓存，用项目列表和会话列表中的项目编号、会话编号交叉核对。确认后在侧栏按原项目名分组。没有项目或无法确认归属的新导入会话放在「历史会话」。缓存缺失时保留已有分组。原生项目新建、改名或移动会话后，等豆包工作刷新本机列表，再点「同步检查」或等待后台同步。空项目不显示，分组不会创建目录、移动文件或回写豆包。
+
+同步按顺序核对主会话提问和回复。前文一致且原末答是新回复的逐字前缀时，沿用原消息编号补齐末答，再追加新轮次。提问和回复都为空的记录不算文字轮次。内置「服务通知」按当前账号的会话类型、状态和名称识别，单列为通知，不导入聊天。名称相同的普通会话照常检查。
+
+定时任务有时只导出回复。同步器仅在同一账号、同一会话的任务指令与本机执行记录逐字相符，且前后提问、最终答复能唯一定位时，才把导入生成的提问占位符换成原文。不会按任务名称或执行频率推填。已有消息编号、真实提问和回复均保留。侧栏按会话显示「仅提问」「仅回复」的轮数，汇总仍将这类会话列为「原文不全」。真正的导出失败和无文本分别统计。
+
+绿勾仅覆盖主会话文字，附件、工具记录、归档和子任务不在核验范围。切换账号会停止该账号的同步。移走状态目录中的 `doubao.json` 可暂停读取，已导入的内容仍保留。
+
+## x.7 正式版
+
+下载 [0.22.1-x.7 正式版](https://github.com/xiehuapeng/Paseo-X/releases/tag/v0.22.1-x.7) 中的 `Paseo-X-0.22.1-x.7-windows-x64.zip` 和同名 `.sha256` 文件。安装时保留本机的会话数据库。
 
 ## 单机与升级
 
 1. 准备 Windows x64、Python 3.12、Node.js 24 或 26 和 npm。初次安装需要联网。在 PowerShell 中用 `python --version` 和 `npm.cmd --version` 检查环境。
 2. 对照发布包旁的 SHA-256 文件核验 ZIP，解压到本机。结束当前任务后退出桌面程序、停止所选后台和同步工作进程。安装器不会代为终止会话。
 3. 双击 `setup.cmd`。没有桌面版时会下载官方 0.22.1 x64 安装程序、核对固定 SHA-256 并运行。如果官方程序自动启动，请先退出，再运行 `.\setup.cmd install`。已有桌面版也可以直接运行该命令跳过自动下载。其他版本应先核对兼容性。
-4. 运行 `.\setup.cmd check` 检查注册，启动 Paseo 后用官方 `paseo plugin ls` 确认 `paseo-agent-sidebar` 和 `agy-desktop-usage` 处于 running 状态。首次使用需要在本机登录相应 Agent。
+4. 运行 `.\setup.cmd check` 检查注册，启动 Paseo 后用官方 `paseo plugin ls` 确认 `paseo-agent-sidebar`、`agy-desktop-usage` 和 `paseo-x-preview` 处于 running 状态。首次使用需要在本机登录相应 Agent。
 
 已安装 x.1 的主机保留原有 Agent 命令、桥接、同步计划和反重力提供方。安装时根据本机名称和 server ID 匹配旧路由，迁移项目关联及共享偏好。无法判断归属时停止。不要用另一台机器的配置。原 0.21.4-x.3 部署请先使用[旧版升级包](https://github.com/xiehuapeng/Paseo-X/releases/tag/v0.22.1-x.1)及[原手册](operations.zh-CN.md)。新旧共享协议不同，混合版本期间使用本机读数。
 
@@ -67,11 +113,11 @@
 <a id="codex"></a>
 ## Codex 会话占用
 
-已有独立同步任务的主机应先按上文升级同步脚本。x.6 对已绑定的 Codex 会话只补入可核对的新历史，写入前后重新检查会话和队列。运行中或未确认释放的会话会延后同步，避免在同步时重启会话。
+已有独立同步任务的主机应先按上文升级同步脚本。x.7 对已绑定的 Codex 会话只补入可核对的新历史，写入前后重新检查会话和队列。运行中或未确认释放的会话会延后同步，避免在同步时重启会话。
 
-在 x.6 会话导航中右键、长按会话或点击「…」，查看当前主机、会话和占用来源。只有空闲且由新版 PaseoX 启动器持有的会话才可点「释放占用」。后台任务、待审批请求或排队消息会阻止释放。原生 Codex 持有时，请在原客户端结束操作后刷新。
+在 x.7 会话导航中右键、长按会话或点击「…」，查看当前主机、会话和占用来源。只有空闲且由新版 PaseoX 启动器持有的会话才可点「释放占用」。后台任务、待审批请求或排队消息会阻止释放。原生 Codex 持有时，请在原客户端结束操作后刷新。
 
-自动释放仅适用于 Windows 上已经通过 `%LOCALAPPDATA%\PaseoSetup\codex\launch.cjs` 运行的 stdio Codex 会话。普通安装保留现有提供方配置。需要启用时，在会话所属主机的 x.6 解压目录执行以下命令。
+自动释放仅适用于 Windows 上已经通过 `%LOCALAPPDATA%\PaseoSetup\codex\launch.cjs` 运行的 stdio Codex 会话。普通安装保留现有提供方配置。需要启用时，在会话所属主机的 x.7 解压目录执行以下命令。
 
 ```powershell
 python -B tools/update_codex.py check
@@ -126,14 +172,18 @@ paseo host rm REGISTRATION_ID
 ## English
 
 <a id="preview-en"></a>
-### Session files in the x.7 development build
+### Session files in x.7
 
-Use the Windows build from `feature/preview-x7` when following the installation steps below. On each Windows host that stores files, run `.\setup.cmd preview-runtime install` and `.\setup.cmd preview-runtime check` using the Python interpreter used to install the plugin. The first download is about 400 MB. Verify that `paseo-x-preview` is running with `paseo plugin ls`. A paired phone needs a plugin-capable client and the original host online.
+Install the x.7 Windows release as described below. On each Windows host that stores files, run `.\setup.cmd preview-runtime install` and `.\setup.cmd preview-runtime check` using the Python interpreter used to install the plugin. The first download is about 400 MB. Verify that `paseo-x-preview` is running with `paseo plugin ls`. A paired phone needs a plugin-capable client and the original host online.
 
 Open **会话文件** below the chat or from the panel menu to browse images, play videos and read PDF or Office pages. Office rendering takes a moment on first open. Print layout and fonts may differ. Download the original to edit or play slide animations. On phones and for large files, follow the prompt to the file menu. The list includes recognized paths in replies and completed writes or edits within the workspace. Use the file tree for unlisted outputs. The host clears converted files older than a day at startup and every six hours. Plugin rollback keeps the separate runtime.
 
 <a id="codex-sync-en"></a>
-### Codex sync in the x.7 development build
+### Sidebar order in x.7
+
+The Agent, Project and Host views keep their initial order and append new entries to each group. Recent starts in activity order. Use the up/down arrow button, select fixed order, drag a six-dot handle within its group and choose Done. A focused handle also responds to the arrow keys. Each view remembers its custom order on the current device, even after you switch to activity order.
+
+### Codex sync in x.7
 
 Update both the sidebar and sync worker on each original host. Use `upgrade-sync` as described below for an existing standalone worker, or enable `background sync-on` on a fresh install.
 
@@ -143,9 +193,18 @@ For a completed, fully indexed Codex turn with a final answer and no writer lock
 
 When you archive a linked session in Codex, the worker appends verified missing history at the end and checks the prompts and completed turns’ final answers before moving the session to the sidebar archive. Restore it in Codex to bring it back after sync. Manual hide, archive and trash choices in Paseo take precedence. Conflicting answers and gaps in earlier turns need review. The sidebar refreshes every 90 seconds and clears the green check when a host disconnects, a check is missing or its result is five minutes old.
 
-### Stable x.6
+<a id="doubao-en"></a>
+### Doubao Work preview on Windows x64
 
-Download `Paseo-X-0.22.1-x.6-windows-x64.zip` and its `.sha256` file from the [0.22.1-x.6 release](https://github.com/xiehuapeng/Paseo-X/releases/tag/v0.22.1-x.6). Use Windows x64, Python 3.12 and Node.js 24 or 26 with npm. Verify the archive checksum, extract it and close the selected desktop, daemon and sync workers.
+[Install and sign in to the Doubao CLI](https://www.doubao.com/work/docs/zh-cn/articles/247733152152-install-cli-agent.md) on the executing host. Version 2.41.1 was tested. Run `doubao auth status --verify` and `node tools/test-doubao.cjs` from the extracted archive. Add the [provider entry above](#doubao) under `agents.providers` using absolute paths. Use `paseo plugin ls` to locate the installed `paseo-agent-sidebar` directory. Select `acp/bridge.cjs` in its parent directory so the matching sync reader can restore task prompts. Update this path after upgrades. Then run `paseo daemon reload` and `paseo provider models doubao`. This configuration disables Paseo MCP injection for Doubao because its ACP transport accepts only stdio servers.
+
+To import the signed-in account's unarchived chats on one host, run `python sync/doubao_reader.py --enable STATE_DIRECTORY` with that host's active sync directory. Background and manual sync verify exported questions and replies. Both check the desktop app's local project and conversation lists for matching account, project and conversation IDs. Refresh the lists in Doubao Work after reorganizing projects. Grouping only changes sidebar labels. Empty projects are omitted. If the cache is unavailable, existing labels remain and new imports go to the history group.
+
+Sync separates the built-in service notification feed from chats using desktop metadata. It skips rows without text on either side and counts one-sided turns separately from conflicts and export failures. A scheduled prompt can replace an imported placeholder only when the same account's job, execution record, neighbouring questions and final answer identify the turn unambiguously. Sync can extend a final reply when all earlier turns match and the original answer is an exact prefix. CLI-only conversations resume by cloud ID with text prompts from `~/DoubaoWork/Paseo`. Interactive approvals require the native app. Attachments, tools, archive changes and subtasks are outside this check. Remove the opt-in file `doubao.json` to pause future imports.
+
+### Stable x.7
+
+Download `Paseo-X-0.22.1-x.7-windows-x64.zip` and its `.sha256` file from the [0.22.1-x.7 release](https://github.com/xiehuapeng/Paseo-X/releases/tag/v0.22.1-x.7). Use Windows x64, Python 3.12 and Node.js 24 or 26 with npm. Verify the archive checksum, extract it and close the selected desktop, daemon and sync workers.
 
 In the default Windows profile, `setup.cmd background enable` checks the daemon at login and every three minutes. On fresh installations, `setup.cmd background sync-on` enables native history writes and placement every minute. The user must stay signed in and the PC awake. Check tasks with `setup.cmd background status`. Before maintenance, run `setup.cmd background sync-off` and `setup.cmd background disable` for the tasks you enabled, then stop the daemon. Re-enable after upgrades.
 
@@ -160,7 +219,7 @@ Keep existing standalone services. On legacy hosts, stop Paseo-SessionSync betwe
 
 ### Codex launcher
 
-Right-click or long-press a Codex session in the x.6 sidebar, or use its ellipsis menu. Check the host, title and owner. **释放占用** releases just that session when the updated PaseoX launcher holds it and it is idle. Running tasks, pending approvals and queued messages prevent release. If native Codex owns the lock, finish the operation there and refresh.
+Right-click or long-press a Codex session in the x.7 sidebar, or use its ellipsis menu. Check the host, title and owner. **释放占用** releases just that session when the updated PaseoX launcher holds it and it is idle. Running tasks, pending approvals and queued messages prevent release. If native Codex owns the lock, finish the operation there and refresh.
 
 This update applies only to Windows hosts already running stdio Codex through `%LOCALAPPDATA%\PaseoSetup\codex\launch.cjs`. Run these commands from the extracted kit on the host that owns the session.
 

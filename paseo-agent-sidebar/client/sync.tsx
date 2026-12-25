@@ -29,7 +29,8 @@ export function SyncSummary({hosts,byHost,errors,manual,theme,layout,refresh}:Pr
     const state=manual[id];
     const p=sync?.pending;
     const detail=p ? [p.writerBusy&&("原生写入占用 "+p.writerBusy),p.busy&&("忙碌 "+p.busy),
-      p.retry&&("待重试 "+p.retry),p.review&&("待核对 "+p.review)].filter(Boolean).join(" · ") : "";
+      p.retry&&("待重试 "+p.retry),p.review&&("待核对 "+p.review),p.partial&&("原文不全 "+p.partial),
+      p.unreadable&&("导出失败 "+p.unreadable),p.empty&&("无文本 "+p.empty)].filter(Boolean).join(" · ") : "";
     if(status==="online" && state && state!=="done") {
       return [{id,label,detail,bad:state!=="pending",time:sync?stamp(sync.lastSuccess):"—",
         message:manualMessage[state]}];

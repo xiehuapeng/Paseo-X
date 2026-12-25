@@ -20,7 +20,11 @@ def build():
         required={"setup.cmd","tools/portable.py","tools/runtime/package-lock.json","docs/portable.md",
                   "tools/update_codex.py","codex/launch.cjs","codex/idle.cjs","sync/release.py",
                   "paseo-agent-sidebar/client/release.tsx","paseo-agent-sidebar/server/release.ts",
-                  "paseo-agent-sidebar/shared/release.ts","tools/preview_runtime.py"}
+                  "paseo-agent-sidebar/shared/release.ts","tools/preview_runtime.py",
+                  "paseo-agent-sidebar/client/ordering.ts","paseo-agent-sidebar/client/sort.tsx",
+                  "sync/sync.py","sync/codex_reader.py","sync/codex-history.cjs","tools/background.py",
+                  "acp/bridge.cjs","acp/doubao.cjs","tools/test-doubao.cjs",
+                  "sync/doubao_projects.py","sync/doubao_reader.py","sync/doubao-history.cjs"}
         required.update(f"{PREVIEW}/{part}" for part in (
             "paseo-plugin.json","index.client.tsx","index.server.ts","shared/preview.ts",
             "server/catalog.ts","server/preview.ts","server/video.ts","worker/office.py","worker/render.py",
@@ -32,7 +36,8 @@ def build():
             p=Path(item.filename.lower())
             if (stat.S_ISLNK(item.external_attr >> 16) or
                 {"node_modules","vendor","preview-runtime","__pycache__",".venv"}.intersection(p.parts) or
-                p.name in {"config.json","hosts.json","state.json","state.last-good.json","status.json","server-id","python-path.txt"}
+                p.name in {"config.json","hosts.json","state.json","state.last-good.json","status.json","server-id","python-path.txt",
+                           "doubao.json","sync-now.json","sync-now.json.tmp"}
                 or p.suffix in {".key",".pem",".log",".db",".sqlite",".jsonl",".exe",".dll",".pyd",".pyc",".msi"}):
                 raise ValueError("Private or generated file in release: "+item.filename)
         if z.read("tools/portable.py").splitlines() != (SRC/"tools/portable.py").read_bytes().splitlines():

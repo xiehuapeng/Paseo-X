@@ -20,6 +20,9 @@ state.last-good.json
 state*.json.tmp
 status.json.tmp
 status.json
+doubao.json
+sync-now.json
+sync-now.json.tmp
 config.json
 *.models.json
 sampler-config.json

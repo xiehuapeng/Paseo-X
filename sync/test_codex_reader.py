@@ -135,6 +135,59 @@ class CodexReader(unittest.TestCase):
         self.update("paseo.db", """UPDATE timeline_text SET text_json='"nx"' WHERE seq=2""")
         self.assertEqual(sync.check_history("a",row)[0],"review")
 
+    def split_answer(self):
+        self.archive_fixture()
+        self.update("paseo.db", """
+            UPDATE timeline_rows SET row=json_set(row,'$.turnId','t','$.provider','codex','$.item.text','d')
+                WHERE seq_start=4;
+            DELETE FROM timeline_text;
+            INSERT INTO timeline_rows VALUES
+              (1,8,NULL,'assistant_message','{"turnId":"t","provider":"codex","item":{"messageId":"answer","text":""}}'),
+              (1,5,9,'assistant_message','{"item":{"messageId":"answer","text":"retired"}}'),
+              (1,9,NULL,'assistant_message','{"item":{"messageId":"later","text":"progress"}}');
+            INSERT INTO timeline_text VALUES (1,8,3,'"e"'),(1,4,1,'"o"'),(1,8,2,'"n"');
+        """)
+        row, = codex_reader.scan(sync.inventory()[0]["codex"],0)
+        return row
+
+    def test_final_spans_consecutive_live_rows_with_streamed_text(self):
+        row=self.split_answer()
+        self.assertEqual(sync.check_history("a",row)[:2],("matched",False))
+        self.assertEqual(sync.sync_once(0,True)["codexChecks"],{"a":"matched"})
+        self.update("paseo.db","UPDATE timeline_rows SET row=json_set(row,'$.item.text',?) WHERE seq_start=4",
+                    ("\n\n---\n\nd",))
+        self.assertEqual(sync.check_history("a",row)[0],"matched")
+        row["users"].append("a later message")
+        self.assertEqual(sync.check_history("a",row)[0],"pending")
+
+    def test_only_merge_an_unbroken_reply_in_one_turn(self):
+        row=self.split_answer()
+        for field,value in [("turnId","other"),("provider","other"),("item.messageId","other")]:
+            with self.subTest(field=field):
+                sql="UPDATE timeline_rows SET row=json_set(row,?,?) WHERE seq_start=8"
+                self.update("paseo.db",sql,("$."+field,value))
+                self.assertEqual(sync.check_history("a",row)[0],"review")
+                self.update("paseo.db",sql,("$."+field,{"turnId":"t","provider":"codex","item.messageId":"answer"}[field]))
+        self.update("paseo.db","""INSERT INTO timeline_rows VALUES
+            (1,6,NULL,'tool_call','{"item":{"name":"progress"}}')""")
+        self.assertEqual(sync.check_history("a",row)[0],"review")
+        self.update("paseo.db","""UPDATE timeline_rows SET item_type='user_message',
+            row='{"item":{"text":"next"}}' WHERE seq_start=6""")
+        row["users"].append("next")
+        self.assertEqual(sync.check_history("a",row)[0],"review")
+
+    def test_split_duplicate_out_of_order_and_missing_text_require_review(self):
+        row=self.split_answer()
+        self.update("paseo.db","UPDATE timeline_text SET seq=5-seq WHERE seq_start=8")
+        self.assertEqual(sync.check_history("a",row)[0],"review")
+        self.update("paseo.db","UPDATE timeline_text SET seq=5-seq WHERE seq_start=8")
+        self.update("paseo.db","DELETE FROM timeline_text WHERE seq_start=8")
+        self.update("paseo.db","""UPDATE timeline_rows SET row=json_set(row,'$.item.text','ne') WHERE seq_start=8;
+             INSERT INTO timeline_rows SELECT scope_id,7,retired_by,item_type,row FROM timeline_rows WHERE seq_start=8;""")
+        self.assertEqual(sync.check_history("a",row)[0],"review")
+        self.update("paseo.db","DELETE FROM timeline_rows WHERE seq_start IN (7,8)")
+        self.assertEqual(sync.check_history("a",row)[0],"review")
+
     def test_manual_shelf_is_never_overwritten(self):
         self.archive_fixture()
         shelf=self.root/"sidebar-state-v2.json"

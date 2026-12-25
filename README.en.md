@@ -23,11 +23,11 @@ The demo renders the sidebar components in an isolated web preview with sample d
 
 Start a code review on your workstation, then open the Hosts view on your laptop to follow the same session on the workstation. Each host keeps its own accounts, working directories and native session database. Hosts exchange usage snapshots only for matching accounts.
 
-**x.7 development build** — Browse [session files](docs/portable.md#preview-en) on paired clients. Enable [native sync](docs/portable.md#codex-sync-en) and tap **同步检查** to sync connected hosts on demand. Linked sessions follow Codex archive and restore actions. A green check confirms matching prompts and final answers for completed turns. These updates are exclusive to the development build.
+**New in x.7** — Browse [session files](docs/portable.md#preview-en) on paired clients. Enable [native sync](docs/portable.md#codex-sync-en) and tap **同步检查** to sync connected hosts on demand. Linked sessions follow Codex archive and restore actions. A green check confirms matching prompts and final answers for completed turns. Keep projects and chats in a fixed order or drag them to rearrange them. Windows users can also try [Doubao Work](docs/portable.md#doubao-en).
 
 ## Install on Windows
 
-**[Download 0.22.1-x.6 for Windows x64](https://github.com/xiehuapeng/Paseo-X/releases/download/v0.22.1-x.6/Paseo-X-0.22.1-x.6-windows-x64.zip)** · [SHA-256](https://github.com/xiehuapeng/Paseo-X/releases/download/v0.22.1-x.6/Paseo-X-0.22.1-x.6-windows-x64.sha256) · [Release notes](https://github.com/xiehuapeng/Paseo-X/releases/tag/v0.22.1-x.6)
+**[Download 0.22.1-x.7 for Windows x64](https://github.com/xiehuapeng/Paseo-X/releases/download/v0.22.1-x.7/Paseo-X-0.22.1-x.7-windows-x64.zip)** · [SHA-256](https://github.com/xiehuapeng/Paseo-X/releases/download/v0.22.1-x.7/Paseo-X-0.22.1-x.7-windows-x64.sha256) · [Release notes](https://github.com/xiehuapeng/Paseo-X/releases/tag/v0.22.1-x.7)
 
 On PCs already using the PaseoSetup launcher, install the [optional Windows launcher update](docs/portable.md#codex-launcher). Newly started Codex sessions release their lock after 60 idle seconds and resume under the same ID on the next message. Right-click or long-press a session to check who holds the lock and release it when idle.
 
@@ -35,7 +35,7 @@ Start with one PC and add hosts as needed. Install Python 3.12 and Node.js 24 or
 
 [Installation, hosts and rollback](docs/portable.md#english) · [Original paired release x.1](https://github.com/xiehuapeng/Paseo-X/releases/tag/v0.22.1-x.1)
 
-The default overlay adds the sidebar and usage plugins. Native history writes, the Antigravity integration and usage sharing each need separate setup. Optional background tasks keep syncing after the desktop closes. Tap the sidebar timestamp to check each host. For paired upgrades, read the migration notes first and upgrade both ends before testing shared usage.
+The default overlay adds the sidebar, usage and session file plugins. File previews require a separate runtime on the host. Native history writes, the Antigravity integration and usage sharing each need separate setup. Optional background tasks keep syncing after the desktop closes. Tap the sidebar timestamp to check each host. For paired upgrades, read the migration notes first and upgrade both ends before testing shared usage.
 
 To explore session grouping without signing in to an agent, run these tests in a separate checkout.
 

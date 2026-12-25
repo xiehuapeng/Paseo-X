@@ -154,6 +154,42 @@ async function test(root) {
     await unchanged();
     console.log('Final answer replay OK: divider supported, conflicts, middle gaps and rejected tail blocked');
 
+    // Gaps in the source sequence prevent Paseo from folding a stream into a single visible row.
+    const split=parts=>timeline.create(scope,{rows:[...first,...parts].map((row,i)=>({
+      seq:2*i+1,timestamp:'2026-12-23T10:00:00.000Z',...row,
+    }))});
+    const fragment=text=>({...assistant('a1',text),turnId:'t1',provider:'codex'});
+    const answer1=text=>native.prepare('UPDATE thread_items SET item_json=? WHERE item_id=?').run(
+      JSON.stringify({id:'a1',type:'agentMessage',text}),'a1');
+    const left='甲'.repeat(470), right='乙'.repeat(186);
+    answer1(left+right);
+    await split([fragment(left),fragment(right.slice(0,80))]);
+    await timeline.append(scope,[fragment(right.slice(80))]);
+    const originalSplit=await timeline.readRows(scope);
+    assert.deepEqual(originalSplit.slice(-2).map(r=>r.item.text),[left,right]);
+    assert.deepEqual(replay(),{state:'appended',count:2,users:2});
+    const filled=await timeline.readRows(scope);
+    assert.deepEqual(filled.slice(0,originalSplit.length),originalSplit);
+    assert.deepEqual(filled.slice(originalSplit.length).map(r=>r.item.messageId),['u2','a2']);
+    await unchanged('unchanged');
+
+    answer1('old answer');
+    await split([assistant('a1','\n\n---\n\nold'),assistant('a1',' '),assistant('a1','answer'),next]);
+    assert.equal(replay().state,'appended');
+    await unchanged('unchanged');
+    const start=fragment('old '), end=fragment('answer');
+    for (const parts of [
+      [start],[end,start],[start,start,end],[start,fragment('edited')],
+      [start,{...end,turnId:'t2'}],[start,{...end,provider:'claude'}],
+      [start,{item:{type:'reasoning',text:'interrupted'}},end],
+      [start,assistant('else','answer')],[start,next,end],
+      [fragment('old answer'),next,fragment('old answer'),assistant('a2','new answer')],
+    ]) {
+      await split(parts);
+      await unchanged();
+    }
+    console.log('Split finals OK: exact adjacent fragments replay once, malformed streams stay untouched');
+
     const previous={provider:'claude',sessionId:'old'};
     save({previousSessions:[previous]});
     await reset([{provider:'claude',item:{type:'user_message',text:'earlier',messageId:'other'}}]);

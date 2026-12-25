@@ -6,7 +6,7 @@ import type { RpcOutput } from "@getpaseo/plugin";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import type { syncNow } from "../shared/manage";
 import { z } from "zod";
-import { codexChecks, syncMaxAge, syncMessage, warning, type CodexChecks, type Health } from "../shared/sync.ts";
+import { codexChecks, doubaoGaps, syncMaxAge, syncMessage, warning, type CodexChecks, type DoubaoGaps, type Health } from "../shared/sync.ts";
 import { hosts } from "./hosts.ts";
 
 const wake = z.object({id:z.number().int().positive()});
@@ -16,6 +16,8 @@ const report = z.object({
   counts:z.record(z.string(),z.record(z.string(),z.number().int().nonnegative())).optional(),
   writerBusy:z.number().int().nonnegative().optional(),
   codexChecks:codexChecks.optional(),
+  doubaoPartial:z.array(z.string()).optional(),
+  doubaoGaps:doubaoGaps.optional(),
   manualSync:wake.extend({ok:z.boolean()}).nullish(),
   watch:z.boolean().optional(), lastSuccess:z.number().positive().nullish(),
   recoveredAt:z.number().positive().nullish(),
@@ -47,7 +49,8 @@ export function codexArchiveRows(hostId:string, manual:readonly {kind:string;id:
 }
 
 export function readSync(dir=syncDirectory(), now=Date.now()/1000):
-  {health?:Health; watch?:boolean; codexChecks?:CodexChecks; manualSync?:z.infer<typeof report>["manualSync"]} {
+  {health?:Health; watch?:boolean; codexChecks?:CodexChecks; doubaoPartial?:string[]; doubaoGaps?:DoubaoGaps;
+    manualSync?:z.infer<typeof report>["manualSync"]} {
   const file=join(dir,"status.json");
   if(!existsSync(file) && !existsSync(join(dir,"state.json"))) return {};
   try {
@@ -60,17 +63,22 @@ export function readSync(dir=syncDirectory(), now=Date.now()/1000):
       : r.watch===undefined ? "legacy" : !r.watch ? "manual"
       : r.recoveredAt && now-r.recoveredAt<600 ? "recovered" : "ok";
     const health:Health={status,lastSuccess:failed ? r.lastSuccess??null : r.finished};
-    const pending={retry:0,review:0,busy:0,writerBusy:r.writerBusy??0};
+    const pending:NonNullable<Health["pending"]>={retry:0,review:0,busy:0,writerBusy:r.writerBusy??0};
     for(const counts of Object.values(r.counts??{})) {
       pending.retry+=counts.retry??0;
       pending.review+=counts.review??0;
       pending.busy+=counts.busy??0;
     }
+    const doubao=r.counts?.doubao;
+    for(const key of ["partial","unreadable","empty"] as const) {
+      if(doubao?.[key]) pending[key]=doubao[key];
+    }
     // Native writer locks are already included in the provider's busy count.
     pending.busy=Math.max(0,pending.busy-pending.writerBusy);
     if(Object.values(pending).some(Boolean)) health.pending=pending;
     const checks=r.watch!==undefined && !failed && now-r.finished<syncMaxAge ? r.codexChecks : undefined;
-    return {watch:r.watch===true,health,codexChecks:checks,manualSync:r.manualSync};
+    return {watch:r.watch===true,health,codexChecks:checks,doubaoPartial:checks && r.doubaoPartial,
+      doubaoGaps:checks && r.doubaoGaps,manualSync:r.manualSync};
   } catch {
     return {health:{status:"unreadable",lastSuccess:null}};
   }
