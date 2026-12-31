@@ -32,11 +32,15 @@ STABLE = 65
 INTERVAL = 60
 FLAGS = re.I
 PROBE = re.compile(
-    r"测试|探针|探测|连通性验证|冒烟|回放验证|适配器验证|验收专用|回归验证|占位会话|临时会话|子线程|"
-    r"(?<![a-z])(?:test(?:ing|s|er)?\d*|probe\d*|ping|pong|smoke(?:test)?|sandbox|e2e|"
+    r"探针|探测|连通性(?:测试|验证)|冒烟|回放验证|适配器验证|验收专用|回归验证|占位会话|临时(?:测试)?会话|测试专用|子线程|"
+    r"(?<![a-z])(?:probe\d*|ping|pong|smoke(?:test)?|sandbox|e2e|"
     r"health[-_ ]?check|dry[-_ ]?run|dummy|hello world|subagent|mock|fixture|benchmark|"
     r"temp(?:orary)?[-_ ]?(?:thread|chat|session)|validation[-_ ]?only)(?![a-z])|"
     r"(?:仅|只|请只|请仅)(?:需|要)?(?:回复|输出|回答)|(?:respond|reply|return|say)\s+(?:with\s+)?only\b", FLAGS)
+# A request to test a feature is ordinary project work. Match generic test names as a whole.
+TEST_LABEL = re.compile(
+    r"(?:临时测试|测试(?:一下|会话|线程)?|(?:(?:temp|tmp)[-_ ])?test(?:ing|s|er)?(?:[-_ ](?:thread|chat|session))?)"
+    r"[-_ ]?\d*[.!?。！？]*", FLAGS)
 THIN = re.compile(r"(?:ok|hi|hello|hey|你好|您好|在吗|你是谁|你是什么模型|[0-9\s.?!！？，。]+)[?！。，! .]*", FLAGS)
 
 
@@ -46,7 +50,8 @@ def reject_new(row, since):
     users = row["users"]
     if not users or not row["title"].strip() or not row["project"].strip():
         return "incomplete"
-    if PROBE.search("\n".join([row["title"], row["project"], Path(row["cwd"]).name, *users[:2]])):
+    fields = (row["title"], row["project"], Path(row["cwd"]).name, *users[:2])
+    if any(PROBE.search(text) or TEST_LABEL.fullmatch(text.strip()) for text in fields):
         return "test"
     if len(users) == 1 and (THIN.fullmatch(users[0].strip()) or len(users[0].strip()) < 4):
         return "incomplete"
@@ -107,7 +112,7 @@ def inventory():
     return by_provider, excluded
 
 
-def conversation(agent_id, row=None, current=True, *, answers=None):
+def conversation(agent_id, row=None, current=True, *, answers=None, cursor=None):
     prompts = row.get("codex_prompts") if row else None
     with closing(sqlite3.connect((HOME / "paseo.db").as_uri()+"?mode=ro",uri=True,timeout=3)) as db:
         db.execute("BEGIN")
@@ -170,8 +175,21 @@ def conversation(agent_id, row=None, current=True, *, answers=None):
                     positions[len(users)] = (scope,seq)
                     first = False
             if answers is not None:
+                if row.get("agy_final") and len(row["users"]) in positions:
+                    # ACP assigns its own message IDs. Only compare the reply after the last prompt.
+                    scope,seq = positions[len(row["users"])]
+                    latest = db.execute("""
+                        SELECT seq_start,row FROM timeline_rows
+                        WHERE scope_id=? AND seq_start>? AND seq_start<? AND retired_by IS NULL
+                          AND item_type='assistant_message' ORDER BY seq_start DESC LIMIT 1
+                    """,(scope,seq,end)).fetchone()
+                    if latest:
+                        text = json.loads(latest[1])["item"].get("text") or ""
+                        chunks = db.execute("SELECT text_json FROM timeline_text WHERE scope_id=? AND seq_start=? ORDER BY seq",
+                                            (scope,latest[0]))
+                        answers["agy"] = text + "".join(json.loads(c[0]) for c in chunks)
                 # Progress from the next turn can precede its first user message.
-                for index,mid,_ in row["finals"]:
+                for index,mid,_ in row.get("finals", []):
                     if index not in positions:
                         continue
                     scope,seq = positions[index]
@@ -209,6 +227,12 @@ def conversation(agent_id, row=None, current=True, *, answers=None):
                     answers[index,mid] = "".join(text)
         pending = db.execute("SELECT 1 FROM agent_message_queue_items WHERE recipient_id=? LIMIT 1",
                              (agent_id,)).fetchone()
+        if cursor is not None:
+            # Match the daemon's timeline head in the same snapshot as the verified messages.
+            head = db.execute("""SELECT epoch,next_seq-1 FROM timeline_scopes
+                                 WHERE agent_id=? AND subagent_id IS NULL""", (agent_id,)).fetchone()
+            if head:
+                cursor.update(epoch=head[0], seq=head[1])
     return users, bool(pending)
 
 
@@ -221,14 +245,15 @@ def compare(row, stored):
     return "review"
 
 
-def check_history(agent_id, row):
+def check_history(agent_id, row, cursor=None):
     finals = row.get("finals", [])
     answers = {}
-    if finals:
-        past, queued = conversation(agent_id, row, answers=answers)
-    else:
-        past, queued = conversation(agent_id, row)
+    past, queued = conversation(agent_id, row, answers=answers if finals or row.get("agy_final") else None, cursor=cursor)
     state = compare(row, past)
+    if state=="matched" and "agy_final" in row:
+        actual = answers.get("agy", "").removeprefix("\n\n---\n\n").strip()
+        if not row["agy_final"] or actual!=row["agy_final"]:
+            return "review", queued, past
     if state == "review" or finals is None:
         return "review", queued, past
     for n, mid, expected in finals:
@@ -309,7 +334,7 @@ def valid_state(state):
             and isinstance(state.get("writerWait", []), list)
             and isinstance(state.get("retry"), dict)
             and all(type(v) in (int, float) for v in state["retry"].values())
-            and all(isinstance(state.get(k, {}), dict) for k in ("placements", "agyPlacements", "codexArchives"))
+            and all(isinstance(state.get(k, {}), dict) for k in ("placements", "agyPlacements", "codexArchives", "agyArchives"))
             and all(type(state.get(k, 0)) is int for k in ("cycles", "imported", "refreshed")))
 
 
@@ -392,10 +417,10 @@ def align_acp(agent, row, stored):
     return True
 
 
-def verify(agent_id, row):
+def verify(agent_id, row, cursor=None):
     for interval in (0,0.4,1,2):
         time.sleep(interval)
-        if check_history(agent_id,row)[:2]==("matched",False):
+        if check_history(agent_id,row,cursor)[:2]==("matched",False):
             return True
     return False
 
@@ -445,18 +470,21 @@ def codex_increment(agent,row,home=None,wrapper_pid=0):
     if len(paths)!=1:
         return "changed"
     args=[program,"--no-warnings",CODE/"codex-history.cjs", modules/"@getpaseo/server",
-          paths[0],agent["id"],row["id"],str(len(row["users"])),home,str(wrapper_pid)]
+          paths[0],agent["id"],row["id"],str(len(row["users"])),home,str(wrapper_pid),
+          agent.get("updatedAt") or ""]
     p=subprocess.run(args,env=env,timeout=90,creationflags=subprocess.CREATE_NO_WINDOW,capture_output=True)
     if p.returncode:
         raise RuntimeError("codex-history")
     return json.loads(p.stdout)["state"]
 
 
-def process(row,agent,cycle,config,apply,immediate=False,checks=None):
+def process(row,agent,cycle,config,apply,immediate=False,report=None):
     sid,provider=row["id"],row["provider"]
     origin = provider+":"+sid
     new=not agent
     wrapper_pid = None
+    activity = row.get("codex_activity") or row.get("agy_activity")
+    cursor = {} if activity else None
     now=time.time()
     if new:
         if origin in config["bound"]:
@@ -466,7 +494,7 @@ def process(row,agent,cycle,config,apply,immediate=False,checks=None):
             return skip
         state="discover"
     else:
-        state,queued,past=check_history(agent["id"],row)
+        state,queued,past=check_history(agent["id"],row,cursor)
         if queued or not available(cycle.get(agent["id"])):
             return "busy"
         if state=="pending" and provider=="codex":
@@ -531,7 +559,7 @@ def process(row,agent,cycle,config,apply,immediate=False,checks=None):
                 except (RuntimeError, subprocess.TimeoutExpired):
                     label(agent,row,"retry")
                     raise
-        if verify(agent["id"],row):
+        if verify(agent["id"],row,cursor):
             state="imported" if new else "refreshed"
             config["retry"].pop(origin,None)
             config["retry"].pop(retry_key,None)
@@ -542,8 +570,10 @@ def process(row,agent,cycle,config,apply,immediate=False,checks=None):
         badge="matched" if state in {"imported","refreshed"} else state
         if not label(agent,row,badge,new):
             return "review"
-        if provider=="codex" and state=="imported" and checks is not None:
-            checks[agent["id"]]=badge
+        if provider in {"codex","agydesktop"} and report is not None and badge=="matched":
+            report["codexChecks"][agent["id"]]=badge
+            if cursor:
+                report["codexActivity"][agent["id"]]={**activity,**cursor}
     return state
 
 
@@ -590,11 +620,28 @@ def place_agy_once(agent, row, config, apply):
     return outcome
 
 
+def agy_archives(known, excluded, flags, previous):
+    # An absent index is not evidence of a restore. Only keep the same agent/thread binding.
+    archives = {}
+    for sid, agent in known.items():
+        if ("agydesktop",sid) in excluded or flags.get(sid) is False:
+            continue
+        aid = agent["id"]
+        saved = previous.get(aid)
+        if saved and saved["threadId"]==sid:
+            archives[aid] = saved
+        elif flags.get(sid):
+            archives[aid] = {"threadId":sid,"name":agent.get("title") or "反重力",
+                             "at":datetime.now(timezone.utc).isoformat()}
+    return archives
+
+
 def cycle(config, apply, immediate=False):
     jobs, excluded=inventory()
     current=live()
     writer_wait=[]
-    result={"started":time.time(),"apply":apply,"counts":{},"items":{},"errors":{},"codexChecks":{}}
+    result={"started":time.time(),"apply":apply,"counts":{},"items":{},"errors":{},
+            "codexChecks":{},"codexActivity":{}}
     archives=config.get("codexArchives", {})
     if archives:
         bound_ids={a["id"]:sid for sid,a in jobs["codex"].items() if ("codex",sid) not in excluded}
@@ -621,17 +668,39 @@ def cycle(config, apply, immediate=False):
         counts=Counter()
         known=jobs[provider]
         try:
-            rows=reader.scan(known,config["since"])
+            if provider=="agydesktop":
+                flags={}
+                rows=reader.scan(known,config["since"],archive_flags=flags)
+                mirrored=agy_archives(known,excluded,flags,config.get("agyArchives",{}))
+                if apply and (mirrored or "agyArchives" in config):
+                    config["agyArchives"]=mirrored
+            else:
+                rows=reader.scan(known,config["since"])
         except Exception as exc:
             result["errors"][provider]=type(exc).__name__
             continue
-        counts["notIndexed"]=len(set(known)-{r["id"] for r in rows})
+        missing=set(known)-{r["id"] for r in rows}
+        if provider=="agydesktop":
+            for sid in known:
+                aid=known[sid]["id"]
+                if aid in mirrored:
+                    missing.discard(sid)
+                    state="shelved" if aid in manual else "archived"
+                    result["items"][provider+":"+sid]=state
+                    counts[state]+=1
+                elif sid in missing and (provider,sid) not in excluded and aid not in manual:
+                    result["codexChecks"][aid]="review"
+            rows=[r for r in rows if known.get(r["id"],{}).get("id") not in mirrored]
+        counts["notIndexed"]=len(missing)
         for row in rows:
             sid=row["id"]
             key=provider+":"+sid
             agent=known.get(sid)
             if (provider,sid) in excluded:
                 counts["excluded"]+=1
+                continue
+            if provider=="agydesktop" and agent and agent["id"] in manual:
+                counts["shelved"]+=1
                 continue
             if provider=="codex" and agent:
                 if row.get("archived_at") is None:
@@ -647,7 +716,7 @@ def cycle(config, apply, immediate=False):
                     result["errors"]["placement:"+sid]=type(exc).__name__
                 result.setdefault("placements",{})[sid]=placement
             try:
-                state=process(row,agent,current,config,apply,immediate,result["codexChecks"])
+                state=process(row,agent,current,config,apply,immediate,result)
             except ActiveWriter:
                 config["retry"][key]=time.time()+300
                 writer_wait.append(key)
@@ -663,11 +732,11 @@ def cycle(config, apply, immediate=False):
                 state="busy"
             result["items"][key]=state
             counts[state]+=1
-            if provider=="codex" and agent:
+            if provider in {"codex","agydesktop"} and agent:
                 badge="matched" if state=="refreshed" else state
                 result["codexChecks"][agent["id"]]=badge if badge in {
                     "matched","busy","settling","pending","retry"} else "review"
-                if badge=="matched" and row.get("archived_at") is not None:
+                if provider=="codex" and badge=="matched" and row.get("archived_at") is not None:
                     archives[agent["id"]]={"threadId":sid,"name":agent.get("title") or row["title"] or "Codex",
                         "at":datetime.fromtimestamp(row["archived_at"],timezone.utc).isoformat()}
             if row.get("agy_target") and state == "matched":

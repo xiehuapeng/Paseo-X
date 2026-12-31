@@ -1,5 +1,6 @@
 """Read Codex Desktop's project registry and native user-message projection."""
 from bisect import bisect_right
+from datetime import datetime, timezone
 import hashlib
 import json
 import re
@@ -83,10 +84,11 @@ def _messages(history, sid):
     # This partial index covers both plain and compressed rollouts, and omits
     # instruction/context envelopes that raw response_item records include.
     rows = history.execute("""
-        SELECT item_json,rollout_ordinal FROM thread_items
+        SELECT item_json,rollout_ordinal,created_at_ms FROM thread_items
         WHERE thread_id=? AND item_type='userMessage' ORDER BY rollout_ordinal
     """, (sid,))
     texts, prompts, ordinals = [], [], []
+    user_at = final_at = 0
     human = False
     for row in rows:
         item = json.loads(row[0])
@@ -96,23 +98,29 @@ def _messages(history, sid):
         if text:
             texts.append(text)
             ordinals.append(row[1])
+            user_at = row[2]
             images = [p.get("path") for p in item["content"] if p["type"] in ("localImage", "image")]
             prompts.append((item.get("id"), parts, images))
             if item.get("clientId") and not text.startswith(("<codex_delegation", "<send_user_message_question_reply")):
                 human = True
     # A turn may include more prompts and async questions before its actual final.
     finals = []
-    for ordinal, raw in history.execute("""
-        SELECT i.rollout_ordinal,i.item_json FROM thread_turns t
+    for ordinal, raw, created in history.execute("""
+        SELECT i.rollout_ordinal,i.item_json,i.created_at_ms FROM thread_turns t
         LEFT JOIN thread_items i ON i.thread_id=t.thread_id AND i.turn_id=t.turn_id
           AND i.item_id=t.final_agent_item_id AND i.item_type='agentMessage'
         WHERE t.thread_id=? AND t.status='completed' ORDER BY t.rollout_ordinal
     """, (sid,)):
         if not raw:
-            return texts, human, prompts, None
+            return texts, human, prompts, None, None
         item = json.loads(raw)
         finals.append((bisect_right(ordinals, ordinal), item["id"], item["text"]))
-    return texts, human, prompts, finals
+        final_at = created
+    # Metadata edits and copying an old rollout can both advance its file mtime.
+    def iso(ms):
+        return datetime.fromtimestamp(ms / 1000, timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    activity = {"lastUserMessageAt": iso(user_at), "lastActivityAt": iso(max(user_at, final_at))}
+    return texts, human, prompts, finals, activity
 
 
 UPLOAD = re.compile(r"(?:\n\n)?Uploaded file: ([^\r\n]+)\nPath: ([^\r\n]+)\nMIME: [^\r\n]+\nSize: (\d+) bytes")
@@ -242,7 +250,7 @@ def scan(known, since):
                 file = Path(str(file) + ".zst")
                 if not file.is_file():
                     continue
-            users, human, prompts, finals = _messages(history, sid)
+            users, human, prompts, finals, activity = _messages(history, sid)
             if not users or (new and not human):
                 continue
             status = _projected_status(history, sid, file)
@@ -253,6 +261,6 @@ def scan(known, since):
                 "ready": sid not in queued and status is not None, "users": users,
                 "completed": status == "completed",
                 "codex_prompts": prompts, "placement": placement, "finals": finals,
-                "archived_at": r["archived_at"],
+                "archived_at": r["archived_at"], "codex_activity": activity,
             })
     return result

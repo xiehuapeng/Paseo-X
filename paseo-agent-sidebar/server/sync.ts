@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, writeFileSync, watchFile, unwatchFile } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
@@ -6,7 +6,7 @@ import type { RpcOutput } from "@getpaseo/plugin";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import type { syncNow } from "../shared/manage";
 import { z } from "zod";
-import { codexChecks, doubaoGaps, syncMaxAge, syncMessage, warning, type CodexChecks, type DoubaoGaps, type Health } from "../shared/sync.ts";
+import { codexActivity, codexChecks, doubaoGaps, syncMaxAge, syncMessage, warning, type CodexActivity, type CodexChecks, type DoubaoGaps, type Health } from "../shared/sync.ts";
 import { hosts } from "./hosts.ts";
 
 const wake = z.object({id:z.number().int().positive()});
@@ -16,6 +16,7 @@ const report = z.object({
   counts:z.record(z.string(),z.record(z.string(),z.number().int().nonnegative())).optional(),
   writerBusy:z.number().int().nonnegative().optional(),
   codexChecks:codexChecks.optional(),
+  codexActivity:codexActivity.optional(),
   doubaoPartial:z.array(z.string()).optional(),
   doubaoGaps:doubaoGaps.optional(),
   manualSync:wake.extend({ok:z.boolean()}).nullish(),
@@ -23,11 +24,10 @@ const report = z.object({
   recoveredAt:z.number().positive().nullish(),
 });
 
-const archiveState = z.object({
-  codexArchives:z.record(z.string(),z.object({
-    threadId:z.string().min(1), name:z.string(), at:z.string(),
-  })).optional(),
-});
+const archiveEntries=z.record(z.string(),z.object({
+  threadId:z.string().min(1), name:z.string(), at:z.string(),
+})).optional();
+const archiveState=z.object({codexArchives:archiveEntries,agyArchives:archiveEntries});
 
 export function syncDirectory(env=process.env, home=homedir()) {
   if(env.PASEO_X_SYNC_STATE) return env.PASEO_X_SYNC_STATE;
@@ -39,17 +39,18 @@ export function syncDirectory(env=process.env, home=homedir()) {
 }
 
 // Archive membership persists across failed checks. Manual shelf entries always win.
-export function codexArchiveRows(hostId:string, manual:readonly {kind:string;id:string}[],dir=syncDirectory()) {
+export function nativeArchiveRows(hostId:string, manual:readonly {kind:string;id:string}[],dir=syncDirectory()) {
   const file=join(dir,"state.json");
   if(!existsSync(file)) return [];
   const state=archiveState.parse(JSON.parse(readFileSync(file,"utf8").replace(/^\uFEFF/,"")));
   const reserved=new Set(manual.filter(m=>m.kind==="agent").map(m=>m.id));
-  return Object.entries(state.codexArchives??{}).filter(([id])=>!reserved.has(id))
-    .map(([id,{at,name}])=>({hostId,kind:"agent" as const,id,bucket:"archive" as const,at,name,source:"codex" as const}));
+  const sources=[["codex",state.codexArchives],["agydesktop",state.agyArchives]] as const;
+  return sources.flatMap(([source,entries])=>Object.entries(entries??{}).filter(([id])=>!reserved.has(id))
+    .map(([id,{at,name}])=>({hostId,kind:"agent" as const,id,bucket:"archive" as const,at,name,source})));
 }
 
 export function readSync(dir=syncDirectory(), now=Date.now()/1000):
-  {health?:Health; watch?:boolean; codexChecks?:CodexChecks; doubaoPartial?:string[]; doubaoGaps?:DoubaoGaps;
+  {health?:Health; watch?:boolean; codexChecks?:CodexChecks; codexActivity?:CodexActivity; doubaoPartial?:string[]; doubaoGaps?:DoubaoGaps;
     manualSync?:z.infer<typeof report>["manualSync"]} {
   const file=join(dir,"status.json");
   if(!existsSync(file) && !existsSync(join(dir,"state.json"))) return {};
@@ -77,11 +78,30 @@ export function readSync(dir=syncDirectory(), now=Date.now()/1000):
     pending.busy=Math.max(0,pending.busy-pending.writerBusy);
     if(Object.values(pending).some(Boolean)) health.pending=pending;
     const checks=r.watch!==undefined && !failed && now-r.finished<syncMaxAge ? r.codexChecks : undefined;
-    return {watch:r.watch===true,health,codexChecks:checks,doubaoPartial:checks && r.doubaoPartial,
+    return {watch:r.watch===true,health,codexChecks:checks,codexActivity:checks && r.codexActivity,doubaoPartial:checks && r.doubaoPartial,
       doubaoGaps:checks && r.doubaoGaps,manualSync:r.manualSync};
   } catch {
     return {health:{status:"unreadable",lastSuccess:null}};
   }
+}
+
+// The worker atomically replaces status.json. Watch the path, not the old file handle.
+export function watchHistory(push:(event:{activity:CodexActivity;manual?:number})=>Promise<void>,
+                             dir=syncDirectory(), interval=1500) {
+  const path=join(dir,"status.json");
+  let previous="";
+  function publish() {
+    const {codexActivity:activity,manualSync}=readSync(dir);
+    if(!activity) return;
+    const event={activity,manual:manualSync?.ok ? manualSync.id : undefined};
+    const key=JSON.stringify(event);
+    if(previous===key) return;
+    previous=key;
+    void push(event).catch(()=>{if(previous===key)previous="";});
+  }
+  watchFile(path,{interval,persistent:false},publish);
+  publish();
+  return ()=>{unwatchFile(path,publish);};
 }
 
 // Only the host's existing watch process writes history. A poll with an ID never queues work.

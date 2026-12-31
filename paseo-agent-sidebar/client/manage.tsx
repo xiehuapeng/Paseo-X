@@ -4,13 +4,14 @@ import type { RpcOutput } from "@getpaseo/plugin";
 import { useHosts, useRpc, type PluginSidebarViewProps } from "@getpaseo/plugin/client";
 import { Icon, ScrollView } from "@getpaseo/plugin/client/ui";
 import { assign, archives, manage, type Target } from "../shared/manage";
-import { providerNames } from "./grouping";
+import { providerNames, type Scope } from "./grouping";
 import { ReleaseControl } from "./release";
 
 type Preview = RpcOutput<typeof manage>;
 type Entry = RpcOutput<typeof archives>["rows"][number];
 type Props = Pick<PluginSidebarViewProps, "theme" | "layout"> & {
   target: Target | "archives"; onClose(): void;
+  markers: readonly Scope[];
   shortcuts: { hostId: string; id: string; name: string }[];
   toggleShortcut(hostId:string, id:string, archive:boolean):Promise<void>;
 };
@@ -19,7 +20,7 @@ type Action=keyof typeof actions;
 const tabs={archive:"已归档",hidden:"已隐藏",trash:"回收站"};
 const label=(provider:string)=>providerNames[provider]||provider;
 
-export function ManagePanel({target, layout, theme, onClose, shortcuts, toggleShortcut}:Props) {
+export function ManagePanel({target, layout, theme, onClose, markers, shortcuts, toggleShortcut}:Props) {
   const hosts=useHosts().filter(h=>h.status==="online");
   const [host,setHost]=useState(target==="archives" ? hosts[0]?.serverId : target.hostId);
   const [tab,setTab]=useState<keyof typeof tabs>("archive");
@@ -37,6 +38,7 @@ export function ManagePanel({target, layout, theme, onClose, shortcuts, toggleSh
   const run=useRpc(manage);
   const list=useRpc(archives);
   const current=hosts.find(h=>h.serverId===host);
+  const membership=item ? "" : JSON.stringify(markers.filter(m=>m.hostId===host));
   const c=theme.colors;
   const fontSize=theme.fontSize?.sm ?? 12;
   const minHeight=layout.compact ? 44 : 34;
@@ -57,13 +59,13 @@ export function ManagePanel({target, layout, theme, onClose, shortcuts, toggleSh
         const v=await run({hostId,id,kind,provider,action:"preview"});
         if(active) setInfo(v);
       }else{
-        const v=await list({hostId:host});
+        const v=await list({hostId:host,includeAgy:true});
         if(active) setRows(v.rows);
       }
     }
     read().catch(e=>{if(active)setError(e instanceof Error?e.message:"读取失败");});
     return ()=>{active=false;};
-  },[item,host,current?.serverId,refresh]);
+  },[item,host,current?.serverId,refresh,membership]);
 
   const project=item?.kind==="project";
   const object=project ? "项目" : item?.kind==="workspace" ? "工作区" : "会话";
@@ -162,10 +164,10 @@ export function ManagePanel({target, layout, theme, onClose, shortcuts, toggleSh
           <Text style={tab===id?normal:muted}>{tabs[id]}</Text>
         </Pressable>)}
       </View>
-      {visible.some(r=>r.source==="codex") && <Text style={muted}>Codex 归档的会话请在 Codex 中恢复。</Text>}
+      {visible.some(r=>r.source) && <Text style={muted}>原生归档的会话请在对应客户端恢复。</Text>}
       {visible.map(r=><View key={JSON.stringify([r.kind,r.id,r.provider])}>
-        {r.source==="codex" ? <View style={{minHeight,flexDirection:"row",alignItems:"center",gap:8,paddingHorizontal:8}}>
-          <Text style={muted}>Codex</Text>
+        {r.source ? <View style={{minHeight,flexDirection:"row",alignItems:"center",gap:8,paddingHorizontal:8}}>
+          <Text style={muted}>{label(r.source)}</Text>
           <Text numberOfLines={3} style={{...normal,flex:1}}>{r.name}</Text>
         </View> : button((r.provider?label(r.provider)+" · ":"")+r.name,r.kind==="agent"?"MessageSquare":"Folder",
           ()=>select({kind:r.kind,id:r.id,hostId:r.hostId,provider:r.provider}))}

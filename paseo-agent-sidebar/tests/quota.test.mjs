@@ -1,18 +1,55 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {needsAgy,merge,accepts,selectRows,coordinator} from "../server/quota-merge.ts";
+import {due,observation,RefreshGate,merge,accepts,selectRows,coordinator} from "../server/quota-merge.ts";
 
 const now=Date.parse("2026-12-17T09:02:00Z");
 const old={id:"gemini-weekly",at:Date.parse("2026-12-17T08:38:25Z"),pct:37.7,reset:now+300000,host:"台式机",source:"官方"};
-test("单项重置后补查，双机互补后不再查询",()=>{
-  const full=["gemini-weekly","gemini-5h","3p-weekly","3p-5h"].map(id=>({...old,id}));
-  assert.equal(needsAgy([]),true);
-  assert.equal(needsAgy(full),false);
-  for(const expired of full){
-    const partial=merge([...full,{...expired,at:now,reset:now}],now);
-    assert.equal(needsAgy([...partial,{...old,id:"weekly"}]),true);
-    assert.equal(needsAgy(merge([...partial,expired],now)),false);
+const min=60000;
+test("活动与空闲按官方观测时间，打开面板缩短间隔，手动一分钟内复用",()=>{
+  for(const [action,used,delay] of [["auto",true,30],["auto",false,120],["panel",false,15],["agy",false,1]]){
+    assert.equal(due(undefined,action,used,now),true);
+    const last=observation(now,[]);
+    assert.equal(due(last,action,used,now+delay*min-1),false);
+    assert.equal(due(last,action,used,now+delay*min),true);
   }
+});
+test("单项重置后补查一次，缺失或停用的时窗不导致循环查询",()=>{
+  const last=observation(now,[now+90*min,now+4*min,NaN]);
+  assert.equal(due(last,"auto",false,now+3*min),false);
+  assert.equal(due(last,"auto",false,now+4*min),true);
+  const fresh=observation(now+4*min,[now+4*min,now+90*min]);
+  assert.equal(due(fresh,"auto",false,now+5*min),false);
+  assert.equal(due(fresh,"auto",false,now+90*min),true);
+});
+test("主机正在查官方时复用同一次查询",async()=>{
+  const gate=new RefreshGate();
+  let count=0;
+  const query=async()=>{count++};
+  await Promise.all(["auto","agy","panel"].map(action=>gate.run(action,query)));
+  assert.equal(count,1);
+});
+test("失败后自动等待 5/15/30 分钟，手动一分钟后可重试，成功清除失败状态",async()=>{
+  const gate=new RefreshGate();
+  let clock=now,attempts=0;
+  const fail=async()=>{attempts++;throw Error("offline")};
+  const run=()=>gate.run("auto",fail,()=>clock);
+  await run();
+  for(const delay of [5,15,30,30]){
+    const n=attempts;
+    clock+=delay*min-1;
+    await run();
+    assert.equal(attempts,n);
+    clock++;
+    await run();
+    assert.equal(attempts,n+1);
+  }
+  const retry=()=>gate.run("agy",async()=>{},()=>clock);
+  clock+=min-1;
+  await retry();
+  assert.ok(gate.failedAt);
+  clock++;
+  await retry();
+  assert.equal(gate.failedAt,0);
 });
 const fresh={...old,at:now-85000,pct:36.71,host:"笔记本"};
 test("不同顺序收敛到同一读数",()=>{

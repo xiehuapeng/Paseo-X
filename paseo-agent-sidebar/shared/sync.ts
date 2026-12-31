@@ -2,6 +2,11 @@ import { z } from "zod";
 
 export const codexChecks = z.record(z.string(),z.enum(["matched","busy","settling","pending","retry","review"]));
 export type CodexChecks = z.infer<typeof codexChecks>;
+export const codexActivity = z.record(z.string(), z.object({
+  epoch:z.string().min(1), seq:z.number().int().nonnegative(),
+  lastUserMessageAt:z.iso.datetime(), lastActivityAt:z.iso.datetime(),
+}));
+export type CodexActivity = z.infer<typeof codexActivity>;
 export const doubaoGaps = z.record(z.string(),z.object({
   noQuestion:z.number().int().nonnegative(), noReply:z.number().int().nonnegative(), scheduled:z.boolean(),
 }));

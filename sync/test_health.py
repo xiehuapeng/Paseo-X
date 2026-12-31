@@ -146,7 +146,7 @@ class WorkerHealth(unittest.TestCase):
         verify = self.enterContext(patch.object(sync,"verify",return_value=True))
         result = sync.sync_once(None,True,int(time.time()*1000))
         cli.assert_called_once()
-        verify.assert_called_once_with("a",row)
+        verify.assert_called_once_with("a",row,None)
         self.assertEqual(result["codexChecks"],{"a":"matched"})
         self.assertEqual(result["items"]["codex:new"],"imported")
 

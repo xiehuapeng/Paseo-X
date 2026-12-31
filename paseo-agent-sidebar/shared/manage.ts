@@ -1,6 +1,6 @@
-import { defineRpc, defineSettings } from "@getpaseo/plugin";
+import { defineRpc, defineSettings, defineSubscription } from "@getpaseo/plugin";
 import { z } from "zod";
-import { codexChecks, doubaoGaps, health } from "./sync.ts";
+import { codexActivity, codexChecks, doubaoGaps, health } from "./sync.ts";
 
 const host = z.object({ hostId: z.string().min(1) });
 const target = host.extend({
@@ -18,7 +18,7 @@ export const marker = target.extend({
 });
 export type Marker = z.infer<typeof marker>;
 const row = marker.extend({
-  bucket:z.enum(["hidden","archive","trash","native"]), source:z.literal("codex").optional(),
+  bucket:z.enum(["hidden","archive","trash","native"]), source:z.enum(["codex","agydesktop"]).optional(),
 });
 export const manage = defineRpc({
   name: "sidebar.manage",
@@ -36,15 +36,19 @@ export const manage = defineRpc({
   }),
 });
 export const archives = defineRpc({
-  name:"sidebar.archives", input:host, output:z.object({rows:z.array(row)}),
+  name:"sidebar.archives", input:host.extend({includeAgy:z.boolean().optional()}), output:z.object({rows:z.array(row)}),
 });
 export const view = defineRpc({
   name:"sidebar.view", input:host, output:z.object({
     items:z.array(target.extend({bucket:marker.shape.bucket})), sync:health.optional(), codexChecks:codexChecks.optional(),
-    doubaoPartial:z.array(z.string()).optional(), doubaoGaps:doubaoGaps.optional(),
+    codexActivity:codexActivity.optional(), doubaoPartial:z.array(z.string()).optional(), doubaoGaps:doubaoGaps.optional(),
   }),
 });
 const requestId=z.number().int().positive();
+export const historyUpdates = defineSubscription({
+  name:"sidebar.history", input:z.object({}),
+  event:z.object({activity:codexActivity,manual:requestId.optional()}),
+});
 export const syncNow = defineRpc({
   name:"sidebar.sync-now",
   input:host.extend({requestId:requestId.optional()}),

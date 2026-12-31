@@ -19,7 +19,8 @@ function report():UsageReport{
   const rows:{id:string;at:number;pct:number;reset:number|null;host:string;source:string}[]=
     key && state?.agy===key ? state.rows.filter((r:{id:string;at:number;reset:number|null})=>
       Object.hasOwn(labels,r.id)&&(r.reset===null?now-r.at<86400000:r.reset>now)):[];
-  if(!rows.length)return {status:"available",windows:[],details:[{id:"empty",label:"没有有效快照",value:"侧栏 → 共享额度 → 查官方"}]};
+  const failure=key && state?.agy===key && state.agyFailed;
+  if(!rows.length)return {status:"available",windows:[],details:[{id:"empty",label:failure?"官方查询失败，稍后自动重试":"没有有效快照",value:"侧栏 → 共享额度 → 查官方"}]};
   const windows=rows.map(r=>{
     const weekly=r.id.endsWith("weekly");
     return windowFromUsedPct({id:r.id,label:labels[r.id],shortLabel:(r.id.startsWith("3p")?"Claude/GPT ":"")+(weekly?"wk":"5h"),
@@ -30,6 +31,7 @@ function report():UsageReport{
     const d=new Date(r.at);
     return r.host+" · "+r.source+" "+(d.getMonth()+1)+"/"+d.getDate()+" "+d.toTimeString().slice(0,5)+(now-r.at>=1800000?" · 已过时":"");
   }))].map((value,i)=>({id:"source"+i,label:"数据来源",value}));
+  if(failure)details.push({id:"error",label:"官方查询失败",value:"保留有效快照，稍后自动重试"});
   details.push({id:"query",label:"精确额度与官方查询",value:"侧栏 → 共享额度"});
   return {status:"available",observedAt:new Date(Math.min(...rows.map(r=>r.at))).toISOString(),windows,details};
 }

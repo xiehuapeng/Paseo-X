@@ -7,6 +7,23 @@ def source(**fields):
         created=100,users=["请整理这周的项目记录"],ready=True,updated=110),**fields)
 
 class Tests(unittest.TestCase):
+    def test_development_mentions_are_not_probe_labels(self):
+        for changes in [
+            dict(title="测试一下登录流程，修复失败时的提示"),
+            dict(users=["请为支付模块补充单元测试"]),
+            dict(users=["检查改动", "再测试一次离线同步"]),
+            dict(title="Run the unit tests", users=["Test the changes and fix failures"]),
+            dict(project="自动化测试平台", cwd=str(Path.home()/"testing-tools")),
+        ]:
+            with self.subTest(changes=changes):
+                self.assertIsNone(reject_new(source(**changes),100))
+
+    def test_explicit_probes_and_temporary_sessions_still_skip(self):
+        for text in ["测试", "测试一下！", "临时测试会话", "连通性测试", "冒烟测试", "测试专用",
+                     "test", "TEST 17", "Test Thread 17", "smoke-test", "请只回复 ok", "reply only pong"]:
+            with self.subTest(text=text):
+                self.assertEqual(reject_new(source(users=[text,"后续记录"]),100),"test")
+
     def test_candidates(self):
         self.assertIsNone(reject_new(source(),100))
         self.assertEqual(reject_new(source(created=99),100),"history")

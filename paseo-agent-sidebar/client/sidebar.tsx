@@ -15,7 +15,7 @@ import { QuotaPanel } from "./quota";
 import { ManagePanel } from "./manage";
 import { contextMenu } from "./web";
 import { SyncSummary, type ManualSync } from "./sync";
-import { syncMaxAge, type CodexChecks, type DoubaoGaps, type Health } from "../shared/sync";
+import { syncMaxAge, type CodexActivity, type CodexChecks, type DoubaoGaps, type Health } from "../shared/sync";
 import { casual, emptyProjectArchive, syncNow, view, type Target } from "../shared/manage";
 
 const preferences = defineSettings({
@@ -27,12 +27,21 @@ const preferences = defineSettings({
 });
 
 type SessionCheck = CodexChecks[string] | "partial" | DoubaoGaps[string];
+type Shelf = {items:Scope[];sync?:Health;codexActivity?:CodexActivity};
+
+// The SDK's default activity includes title and label edits. Never mask a newer live turn.
+function verifiedActivity(a:PluginAgentSnapshot, host?:Shelf) {
+  const checked=host?.sync?.lastSuccess;
+  if((a.provider!=="codex" && a.provider!=="agydesktop") || !checked || a.status==="running" || a.status==="initializing" ||
+      Date.parse(a.updatedAt)>checked*1000) return;
+  return host.codexActivity?.[a.id];
+}
 
 function useShelf(hosts:readonly {serverId:string;status:string}[], refresh:number) {
   const request=useRpc(view);
   const invoke=useRpc(syncNow);
   const online=hosts.filter(h=>h.status==="online").map(h=>h.serverId).sort().join(",");
-  const [byHost,setByHost]=useState<Record<string,{items:Scope[];sync?:Health}>>({});
+  const [byHost,setByHost]=useState<Record<string,Shelf>>({});
   const [checks,setChecks]=useState<Record<string,Record<string,SessionCheck>>>({});
   const [errors,setErrors]=useState<Record<string,boolean>>({});
   const [manual,setManual]=useState<Record<string,ManualSync>>({});
@@ -144,7 +153,8 @@ function activityTime(value: string) {
   return year + (time.getMonth() + 1) + "/" + time.getDate();
 }
 
-function Session({ agent, theme, recent, linked, codexCheck }: {
+function Session({ agent, theme, recent, linked, codexCheck, shelf }: {
+  shelf?:Shelf;
   linked?: boolean;
   codexCheck?: SessionCheck;
   agent: AgentRef; theme: PluginSidebarViewProps["theme"]; recent: boolean;
@@ -152,8 +162,9 @@ function Session({ agent, theme, recent, linked, codexCheck }: {
   const item = useAgent(agent, a => ({
     name: a.title?.trim() || (a.labels.nativeProject==="随便聊" ? "新会话" : "") || a.cwd.split(/[\\/]/).filter(Boolean).pop() || "未命名会话",
     provider: a.provider, origin:a.labels.originAgent, status: a.status, attention: a.attentionReason,
-    flagged: a.requiresAttention || (a.provider==="museai" && !!a.metadata.museUnread), when: a.lastActivityAt,
-    nativeSync: a.provider==="codex" || a.provider==="doubao" ? codexCheck : a.labels.nativeSync,
+    flagged: a.requiresAttention || (a.provider==="museai" && !!a.metadata.museUnread),
+    activity:verifiedActivity(a,shelf), when:a.lastActivityAt,
+    nativeSync: a.provider==="codex" || a.provider==="doubao" || a.provider==="agydesktop" ? codexCheck : a.labels.nativeSync,
   }));
   if (!item) return null;
   const c = theme.colors;
@@ -166,10 +177,10 @@ function Session({ agent, theme, recent, linked, codexCheck }: {
   const sync = item.status === "running" || item.status === "initializing" ? null
     : gap ? gap.noQuestion && gap.noReply ? "仅问 "+gap.noReply+" · 仅答 "+gap.noQuestion
       : gap.noQuestion ? "仅回复 "+gap.noQuestion : "仅提问 "+gap.noReply
-    : item.nativeSync === "matched" ? "✓"
+    : item.nativeSync === "matched" && item.status !== "error" ? "✓"
     : item.nativeSync === "busy" ? "占用中"
     : item.nativeSync === "settling" || item.nativeSync === "pending" ? "待刷新"
-    : item.nativeSync === "retry" ? "同步失败，待重试"
+    : item.nativeSync === "retry" ? "历史同步失败，待重试"
     : item.nativeSync === "partial" ? "原文不全"
     : item.nativeSync === "review" ? "待核对" : null;
   return <>
@@ -177,11 +188,16 @@ function Session({ agent, theme, recent, linked, codexCheck }: {
     <Text numberOfLines={1} style={{ flex: 1, color: c.foreground, fontSize: size }}>{item.name}</Text>
     {linked && <View accessible accessibilityLabel="已归入项目，仍使用原目录"><Icon name="Link2" size={13} color={c.foregroundMuted}/></View>}
     {sync && <Text accessibilityLabel={sync === "✓"
-      ? item.provider==="codex" || item.provider==="doubao" ? "用户消息和已完成轮次的最终答复一致" : "最近核对的用户消息序列一致"
+      ? item.provider==="agydesktop" ? "用户消息序列和最近一轮的最终答复一致"
+        : item.provider==="codex" || item.provider==="doubao" ? "用户消息和已完成轮次的最终答复一致" : "最近核对的用户消息序列一致"
       : gap?.scheduled ? "含定时任务，"+sync : sync}
       style={{ color: sync === "✓" ? c.statusSuccess : c.statusWarning, fontSize: size - 1 }}>{sync}</Text>}
-    {dot && <View accessible accessibilityLabel={dot[1]} style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: dot[0] }} />}
-    {recent && <Text style={{ color: c.foregroundMuted, fontSize: size - 1 }}>{activityTime(item.when)}</Text>}
+    {dot && (item.status === "error" ? <Text style={{color:dot[0],fontSize:size-1}}>{dot[1]}</Text>
+      : <View accessible accessibilityLabel={dot[1]} style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: dot[0] }} />)}
+    {recent && <Text style={{ color: c.foregroundMuted, fontSize: size - 1 }}
+      accessibilityLabel={item.activity && "最后提问 "+activityTime(item.activity.lastUserMessageAt)+"，最后活动 "+activityTime(item.activity.lastActivityAt)}>
+      {activityTime(item.activity?.lastActivityAt??item.when)}
+    </Text>}
   </>;
 }
 
@@ -252,7 +268,8 @@ export function SessionSidebar({ theme, layout, active, navigation }: PluginSide
     where: w => !w.background && !w.archivingAt,
     groupBy: w => ({ key: w.project?.key ?? w.hostId, title: w.projectDisplayName ?? "无项目" }),
   });
-  const agents = useAgents({ where: visibleAgent, orderBy: ["lastActivityAt", "desc"] });
+  const activity=(a:PluginAgentSnapshot)=>verifiedActivity(a,byHost[a.hostId])?.lastActivityAt??a.lastActivityAt;
+  const agents = useAgents({ where: visibleAgent, orderBy: (a,b)=>activity(b).localeCompare(activity(a)) });
   const byWorkspace = useAgents({ where: visibleAgent, groupBy: a => a.workspace.key });
   const byProvider = useAgents({ where: visibleAgent, groupBy: providerGroup });
   const byNativeProject = useAgents({ where: visibleAgent, groupBy: nativeProjectGroup });
@@ -278,7 +295,7 @@ export function SessionSidebar({ theme, layout, active, navigation }: PluginSide
   }
   if (createNode) return <CreateSession {...{layout,theme,navigation}} node={createNode} markers={markers} onClose={()=>setCreateNode(null)} />;
   if (quota) return <QuotaPanel theme={theme} close={()=>setQuota(false)}/>;
-  if (target) return <ManagePanel {...{target,layout,theme}} onClose={()=>{setTarget(null);setRefresh(x=>x+1)}}
+  if (target) return <ManagePanel {...{target,layout,theme,markers}} onClose={()=>{setTarget(null);setRefresh(x=>x+1)}}
     shortcuts={projects.flatMap(g=>g.items.filter(p=>hidden.has(p.hostId+"/"+p.id)).map(p=>({
       hostId:p.hostId,id:p.id,name:g.title || p.id,
     })))}
@@ -344,7 +361,7 @@ export function SessionSidebar({ theme, layout, active, navigation }: PluginSide
       })}
     >
       {node.kind === "agent" ? <Session linked={node.linked} agent={node.ref} recent={mode === "recent"} theme={theme}
-          codexCheck={checks[node.ref.hostId]?.[node.ref.id]} />
+          shelf={byHost[node.ref.hostId]} codexCheck={checks[node.ref.hostId]?.[node.ref.id]} />
         : node.kind === "workspace" ? <Workspace workspace={node.ref} host={node.host} theme={theme} />
         : <>
           {folder && <Icon name={expanded ? "ChevronDown" : "ChevronRight"} size={12} color={c.foregroundMuted} />}

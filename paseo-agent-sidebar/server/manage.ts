@@ -1,5 +1,5 @@
 import {hosts,localEndpoint,endpoint} from "./hosts";
-import { codexArchiveRows, readSync, requestSync } from "./sync";
+import { nativeArchiveRows, readSync, requestSync } from "./sync";
 import { createHash, randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { mkdirSync } from "node:fs";
@@ -76,16 +76,16 @@ async function archivedSpaces(c: Client) {
 
 
 const stored = (hostId:string)=>readShelf().filter(r=>r.hostId===hostId);
-function archiveRows(hostId:string): (Marker & {source?:"codex"})[] {
+function archiveRows(hostId:string): (Marker & {source?:"codex"|"agydesktop"})[] {
   const manual=stored(hostId).map(r=>marker.parse(r));
-  return [...manual,...codexArchiveRows(hostId,manual)];
+  return [...manual,...nativeArchiveRows(hostId,manual)];
 }
 
 export function listView(input:RpcInput<typeof view>) {
   return atHost(input.hostId,async()=>{
-    const {health:sync,codexChecks,doubaoPartial,doubaoGaps}=readSync();
+    const {health:sync,codexChecks,codexActivity,doubaoPartial,doubaoGaps}=readSync();
     const items=archiveRows(input.hostId).map(({id,hostId,kind,bucket,provider})=>({id,hostId,kind,bucket,provider}));
-    return {items,sync,codexChecks,doubaoPartial,doubaoGaps};
+    return {items,sync,codexChecks,codexActivity,doubaoPartial,doubaoGaps};
   },{name:view.name,input});
 }
 
@@ -105,7 +105,9 @@ export function listArchive(input:RpcInput<typeof archives>) {
   return atHost(hostId,async c=>{
     const [spaces,sessions]=await Promise.all([archivedSpaces(c),agents(c,true)]);
     const folders=new Set(spaces.map(w=>w.workspaceId));
-    const rows:RpcOutput<typeof archives>["rows"]=archiveRows(hostId);
+    // Older clients reject the whole list if any source is not Codex.
+    const rows:RpcOutput<typeof archives>["rows"]=archiveRows(hostId)
+      .filter(row=>input.includeAgy || row.source!=="agydesktop");
     for(const w of spaces) rows.push({hostId,kind:"workspace",id:w.workspaceId,bucket:"native",
       name:w.projectName===w.name?w.name:w.projectName+" · "+w.name, at:w.archivedAt});
     for(const a of sessions) {
@@ -198,8 +200,13 @@ async function inspect(c:Client,t:Target) {
   const {hostId,kind,id,provider}=t;
   const manual=stored(hostId);
   const saved=manual.find(r=>same(t,r));
-  if(kind==="agent" && !saved && codexArchiveRows(hostId,manual).some(row=>row.id===id))
-    throw Error("已在 Codex 归档，请在 Codex 中恢复。");
+  if(kind==="agent" && !saved) {
+    const native=nativeArchiveRows(hostId,manual).find(row=>row.id===id);
+    if(native) {
+      const app=native.source==="codex" ? "Codex" : "反重力";
+      throw Error(`已在 ${app} 归档，请在 ${app} 中恢复。`);
+    }
+  }
   const {name,path,archived,count,spaces,sessions,terminals,archivedAt}=await readTarget(c,t);
   const queued=await Promise.all(sessions.filter(a=>!a.archivedAt).map(a=>c.listAgentQueue(a.id)));
   const busy=sessions.some(isBusy)||spaces.some(w=>!!w.archivingAt)||queued.some(q=>q.items.length>0);

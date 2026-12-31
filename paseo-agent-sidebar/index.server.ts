@@ -1,8 +1,8 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { registerQuota } from "./server/quota";
 import { registerInbox } from "./server/inbox";
-import { syncMonitor } from "./server/sync";
-import { assign, casual, archives, manage, emptyProjectArchive, syncNow, view } from "./shared/manage";
+import { syncMonitor, watchHistory } from "./server/sync";
+import { assign, casual, archives, manage, emptyProjectArchive, historyUpdates, syncNow, view } from "./shared/manage";
 import { release } from "./shared/release";
 import { assignProject, createCasual, expire, listArchive, listView, manageItem, releaseAgent, syncHost } from "./server/manage";
 
@@ -18,6 +18,7 @@ export default function contribute(server: PluginServerContext) {
   server.handle(release, releaseAgent);
   server.handle(archives, listArchive);
   server.handle(view, listView);
+  server.handle(historyUpdates,(_input,{push})=>watchHistory(push));
   server.handle(syncNow, syncHost);
   const check=()=>expire().catch(()=>console.warn("回收站状态无法核实，已暂停清理。"));
   const initial=setTimeout(check, 30000);

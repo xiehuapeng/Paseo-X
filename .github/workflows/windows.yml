@@ -2,7 +2,7 @@ name: Windows overlay
 on:
   workflow_dispatch:
   push:
-    branches: ['feature/portable-0221', 'feature/preview-x7']
+    branches: ['feature/portable-0221', 'feature/preview-x7', 'feature/quota-x8']
     tags: ['v0.22.1-x.*']
   pull_request:
     paths: ['tools/**', 'paseo-agent-sidebar/**', 'agy-desktop-usage/**', 'paseo-x-preview/**', 'sync/**', 'acp/**', 'codex/**', 'setup.cmd', '.github/workflows/windows.yml']
@@ -34,11 +34,12 @@ jobs:
       - run: npm test
         working-directory: paseo-agent-sidebar
       - run: python -B -m unittest discover -s tools
+      - run: python -B -X utf8 -m unittest discover -s sync -p "test_agy_*.py"
       - run: python -B -X utf8 -m unittest discover -s sync -p test_codex_reader.py
       - run: python -B -X utf8 -m unittest discover -s sync -p "test_doubao_*.py"
       - run: python -B -X utf8 -m unittest discover -s sync -p test_health.py
       - run: python -B -X utf8 -m unittest discover -s sync -p test_release.py
-      - run: node --test tools/test-desktop-paste.cjs
+      - run: node --test tools/test-desktop-paste.cjs tools/test-desktop-history.cjs tools/test-desktop-quota.cjs
       - run: node --test codex/idle.test.cjs
       - run: python -B tools/package.py
       - name: Validate archive checksum

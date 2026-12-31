@@ -3,7 +3,7 @@
 import json
 import sqlite3
 from contextlib import closing
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 from uuid import UUID
@@ -80,7 +80,7 @@ def _user_texts(index, session):
 
 
 def _bound_user_texts(trajectory):
-    # ACP trajectories can have no desktop search entry. Both copies of the
+    # The desktop search index can lag behind the trajectory. Both copies of the
     # prompt must agree. Never match a substring from model context or tools.
     texts = {}
     for idx, payload in trajectory.execute(
@@ -91,6 +91,18 @@ def _bound_user_texts(trajectory):
             return {}
         texts[idx] = prompt[2].decode("utf-8").strip()
     return texts
+
+
+def _final_text(payload):
+    if not payload:
+        return None
+    reply = _fields(_fields(payload).get(20, b""))
+    if reply.get(1) and reply[1] == reply.get(8):
+        return reply[1].decode("utf-8").strip() or None
+
+
+def _utc(value):
+    return datetime.fromisoformat(value).astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
 def _conversation(row, index, home, known, since):
@@ -123,13 +135,13 @@ def _conversation(row, index, home, known, since):
                 return None
         elif not has_index:
             return None
-        last = trajectory.execute("SELECT idx, step_type, status FROM steps ORDER BY idx DESC LIMIT 1").fetchone()
+        last = trajectory.execute("SELECT idx, step_type, status, step_payload FROM steps ORDER BY idx DESC LIMIT 1").fetchone()
         user_steps = [i for i, meta in trajectory.execute(
             "SELECT idx, metadata FROM steps WHERE step_type=14 ORDER BY idx"
         ) if _fields(meta).get(3) == 4]
         texts = _user_texts(index, session) if has_index else _bound_user_texts(trajectory)
-        # The desktop FTS can stop at the last GUI turn of an already bound ACP chat.
-        stale = has_index and origin[0] == 17 and 0 < row["indexed_steps"] < row["step_count"]
+        # A Desktop-origin conversation stays source 1 when continued via Paseo.
+        stale = has_index and session in known and 0 < row["indexed_steps"] < row["step_count"]
         if stale:
             full = _bound_user_texts(trajectory)
             prefix = {i: t for i, t in full.items() if i < row["indexed_steps"]}
@@ -146,6 +158,10 @@ def _conversation(row, index, home, known, since):
              and row["step_count"] == last[0] + 1
              and last[2] == 3 and last[1] in (15, 17) and last[0] > user_steps[-1])
     extra = {}
+    extra["agy_final"] = _final_text(last[3]) if ready and last[1] == 15 else None
+    if row["last_user_input_time"]:
+        extra["agy_activity"] = {"lastUserMessageAt": _utc(row["last_user_input_time"]),
+                                 "lastActivityAt": _utc(row["last_modified_time"])}
     if origin[0] == 17 and row["project_id"] == "default-cli-project" and isinstance(known, dict):
         bound = known[session]
         if Path(bound["cwd"]) == cwd:
@@ -163,7 +179,7 @@ def _conversation(row, index, home, known, since):
                 ready=ready, users=users)
 
 
-def scan(known, since):
+def scan(known, since, *, archive_flags=None):
     home = Path.home()
     path = home / ".gemini" / "antigravity" / "conversation_summaries.db"
     if not path.is_file():
@@ -173,10 +189,10 @@ def scan(known, since):
         index.row_factory = sqlite3.Row
         index.execute("BEGIN")
         rows = index.execute("""
-            SELECT s.*, f.project, f.step_count AS indexed_steps, f.conversation_id IS NOT NULL AS has_index
+            SELECT s.*, f.project, f.archived, f.step_count AS indexed_steps, f.conversation_id IS NOT NULL AS has_index
             FROM conversation_summaries s LEFT JOIN conversations_fts f
               ON f.conversation_id=s.conversation_id AND f.chunk_index=-1
-            WHERE (f.archived=0 OR (f.conversation_id IS NULL AND NOT EXISTS (
+            WHERE (f.archived IN (0,1) OR (f.conversation_id IS NULL AND NOT EXISTS (
                      SELECT 1 FROM conversations_fts other WHERE other.conversation_id=s.conversation_id)))
               AND s.app_data_dir='antigravity'
               AND s.source='' AND s.parent_conversation_id='' AND s.nesting_depth=0
@@ -185,6 +201,12 @@ def scan(known, since):
                               WHERE p.conversation_id=s.conversation_id)
         """)
         for row in rows:
+            # Only the index header carries archive membership. Missing is not a restore.
+            sid = row["conversation_id"]
+            if archive_flags is not None and sid in known and row["has_index"]:
+                archive_flags[sid] = bool(row["archived"])
+            if row["archived"]:
+                continue
             try:
                 item = _conversation(row, index, home, known, since)
             except (sqlite3.OperationalError, ValueError, KeyError, IndexError, TypeError):

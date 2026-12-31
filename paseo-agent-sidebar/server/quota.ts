@@ -5,8 +5,9 @@ import {existsSync,readFileSync,writeFileSync,renameSync} from "node:fs";
 import {execCommand,type PluginServerContext} from "@getpaseo/plugin/server";
 import {createHostClient} from "@getpaseo/client/node";
 import {z} from "zod";
-import {quotaView,exchange,reply,reading,type Reading,type Service} from "../shared/quota";
-import {needsAgy,isAgy,merge,accepts,selectRows,coordinator} from "./quota-merge";
+import {DatabaseSync} from "node:sqlite";
+import {quotaView,exchange,reply,reading,type Reading,type Action} from "../shared/quota";
+import {due,observation,RefreshGate,type Observation,type Trigger,isAgy,merge,accepts,selectRows,coordinator} from "./quota-merge";
 import {hosts,localEndpoint,selfId,endpoint,type Peer} from "./hosts";
 
 const profile=join(homedir(),".gemini","antigravity");
@@ -28,7 +29,7 @@ function identity(){
   return {agy:key("agy",name),codex:key("codex",id),id};
 }
 type Login=ReturnType<typeof identity>;
-type Snapshot={agy:string;codex:string;rows:Reading[]};
+type Snapshot={agy:string;codex:string;rows:Reading[];official?:Observation;failedAt?:number};
 const rowsFor=(s:Snapshot|null,k:Login)=>s?.rows.filter(r=>isAgy(r.id)?accepts(k.agy,s.agy):accepts(k.codex,s.codex))??[];
 function local(k:Login){
   const host=hosts().label;
@@ -56,25 +57,51 @@ const unchanged=(a:LoginKey,b:LoginKey)=>a.agy===b.agy && a.codex===b.codex;
 const snapshots=new Map<string,Snapshot>();
 let notice="";
 let offline=0;
-let lastAttempt=0;
-let lastAccount="";
-function claimRefresh(account:string){
-  if(lastAccount===account && Date.now()-lastAttempt<60000)return false;
-  lastAttempt=Date.now();
-  lastAccount=account;
-  return true;
+const gates=new Map<string,RefreshGate>();
+function gate(account:string){
+  if(!gates.has(account))gates.set(account,new RefreshGate());
+  return gates.get(account)!;
+}
+function officialTime(k:Login){
+  const data=file(official);
+  if(!accepts(k.agy,data?.account))return;
+  const at=Date.parse(data.fetchedAt);
+  if(at>0 && at<=Date.now()+30000)return observation(at,data.windows.map((w:{resetsAt:string})=>Date.parse(w.resetsAt)));
+}
+function latest(k:Login){
+  let last=officialTime(k),failed=gate(k.agy).failedAt;
+  for(const peer of hosts().peers){
+    const s=snapshots.get(peer.id);
+    if(!peer.share||!s||!accepts(k.agy,s.agy))continue;
+    if(s.official && s.official.at<=Date.now()+30000 && s.official.at>(last?.at??0))last=s.official;
+    failed=Math.max(failed,s.failedAt??0);
+  }
+  return {last,failed:failed>(last?.at??0)};
+}
+function active(){
+  const path=join(profile,"conversation_summaries.db");
+  if(!existsSync(path))return false;
+  try{
+    const db=new DatabaseSync(path,{readOnly:true});
+    try{
+      return !!db.prepare(`SELECT 1 FROM conversation_summaries
+        WHERE app_data_dir='antigravity' AND killed=0
+        AND julianday(last_modified_time) BETWEEN julianday('now','-30 minutes') AND julianday('now')
+        LIMIT 1`).get();
+    }finally{db.close()}
+  }catch{return false}
 }
 
 // Only pull local readings. A peer can never push into another host's cache or relay a third host.
-async function pull(peer:Peer,k:Login,claim=false){
+async function pull(peer:Peer,k:Login,refresh?:"panel"|"agy"){
   const c=createHostClient(endpoint(peer),{clientType:"cli",clientId:randomUUID(),connectTimeoutMs:6000,reconnect:{enabled:false}});
   try{
     await c.connect();
     if(c.getLastServerInfoMessage()?.serverId!==peer.id)throw Error("主机不匹配");
-    const input={sender:selfId(),agy:k.agy,codex:k.codex,claim};
+    const input={sender:selfId(),agy:k.agy,codex:k.codex,claim:false,...(refresh?{refresh}:{})};
     const result=reply.parse(await c.invokePluginRpc("paseo-agent-sidebar",exchange.name,input));
     const rows=selectRows(result.rows,result).map(r=>({...r,host:peer.label}));
-    snapshots.set(peer.id,{agy:k.agy,codex:k.codex,rows});
+    snapshots.set(peer.id,{agy:k.agy,codex:k.codex,rows,official:result.official,failedAt:result.failedAt});
     return result;
   }catch{
     return undefined;
@@ -119,50 +146,69 @@ async function codex(k:Login,force:boolean){ const host=hosts().label;
     });
   }finally{await c.close()}
 }
+const failedNotice="反重力官方查询失败，保留有效快照，稍后自动重试";
+function publish(k:Login,extra:Reading[]=[]){
+  if(!unchanged(k,identity()))throw Error("登录已变更，请重新打开");
+  save(own,{agy:k.agy,codex:k.codex,rows:merge([...local(k),...extra],Date.now())});
+  save(shared,{agy:k.agy,codex:k.codex,rows:combined(k),agyFailed:latest(k).failed});
+}
+
+async function query(k:Login,trigger:Trigger,used:boolean){
+  if(due(latest(k).last,trigger,used,Date.now())){
+    await gate(k.agy).run(trigger,()=>refreshAgy(k));
+  }
+}
 let busy:Promise<void>|undefined;
-async function sync(action:"read"|"wake"|"open"|"agy"|"codex"){
+async function sync(action:Action){
   const k=identity();
-  const manual=action==="agy"||action==="codex";
   if(action!=="read")notice="";
   let extra:Reading[]=[];
   const peers=hosts().peers.filter(p=>p.share);
   const results=await Promise.all(peers.map(p=>pull(p,k)));
   if(!unchanged(k,identity()))return;
   offline=results.filter(r=>!r).length;
-  const current=combined(k);
-  if((action==="wake"||action==="open") && k.agy && needsAgy(current)){
-    const elected=coordinator(selfId(),peers.filter((_,i)=>results[i]?.agy).map(p=>p.id));
-    const leader=peers.find(p=>p.id===elected);
-    const grant=leader?await pull(leader,k,true):undefined;
-    if(grant?.granted!==false && unchanged(k,identity()) && needsAgy(combined(k)) && claimRefresh(k.agy)){
-      try{await refreshAgy(k)}
-      catch{notice="反重力刷新失败，请点查官方重试"}
+  if(k.agy && action!=="codex"){
+    const trigger=action==="agy"?"agy":action==="open"||action==="panel"?"panel":"auto";
+    const used=trigger==="auto" && (active()||results.some(r=>r?.agy && r.active));
+    const leader=coordinator(selfId(),peers.filter((_,i)=>results[i]?.agy).map(p=>p.id));
+    const remote=peers.find(p=>p.id===leader);
+    if(!due(latest(k).last,trigger,used,Date.now())){
+      if(trigger==="agy")notice="已复用一分钟内的查询";
+    }else if(!remote){
+      await query(k,trigger,used);
+    }else if(trigger!=="auto"){
+      const fresh=await pull(remote,k,trigger);
+      if(!fresh?.granted)notice="暂时无法联系额度查询主机，保留有效快照";
     }
+  }else if(action==="agy")notice="未确认反重力登录";
+  if((action==="codex"||action==="open")&&k.codex){
+    const recent=combined(k).some(r=>r.source==="Codex"&&Date.now()-r.at<60000);
+    if(action==="codex"&&recent)notice="已复用一分钟内的查询";
+    else try{extra=await codex(k,action==="codex")}
+    catch{notice="Codex 暂无新读数，保留有效快照"}
   }
-  const recent=current.some(r=>isAgy(r.id)===(action==="agy")&&r.source!=="本机采样"&&Date.now()-r.at<60000);
-  try{
-    if(manual&&recent&&(action!=="agy"||!needsAgy(current)))notice="已复用一分钟内的查询";
-    else if(action==="agy")await refreshAgy(k);
-    else if((action==="codex"||action==="open")&&k.codex)extra=await codex(k,action==="codex");
-  }catch{notice=action==="agy"?"官方查询失败，保留有效快照":"Codex 暂无新读数，保留有效快照"}
-  const live=identity();
-  if(k.agy!==live.agy||k.codex!==live.codex)throw Error("登录已变更，请重新打开");
-  save(own,{agy:k.agy,codex:k.codex,rows:merge([...local(k),...extra],Date.now())});
-  save(shared,{agy:k.agy,codex:k.codex,rows:combined(k)});
+  publish(k,extra);
 }
-function run(action:"read"|"wake"|"open"|"agy"|"codex"){
+function run(action:Action){
   if(busy)return busy;
   busy=sync(action).finally(()=>{busy=undefined});
   return busy;
 }
 export function registerQuota(server:PluginServerContext){
   const background=()=>void run("read").catch(()=>{notice="额度同步失败，稍后重试"});
-  server.handle(exchange,input=>{
+  server.handle(exchange,async input=>{
     if(!hosts().peers.some(p=>p.share && p.id===input.sender))throw Error("未启用对端共享");
     const k=identity();
     const match={agy:accepts(k.agy,input.agy),codex:accepts(k.codex,input.codex)};
-    const granted=input.claim && match.agy ? needsAgy(combined(k)) && claimRefresh(k.agy) : undefined;
-    return {...match,granted,rows:selectRows(local(k),match)};
+    // A caller can join a query, never a full sync that could be waiting on the caller.
+    const granted=!!input.refresh && match.agy && selfId()<input.sender;
+    if(granted && input.refresh){
+      await query(k,input.refresh,false);
+      publish(k);
+    }
+    const stamp=match.agy && officialTime(k);
+    return {...match,granted,rows:selectRows(local(k),match),...(stamp?{official:stamp}:{}),
+      ...(match.agy?{active:active(),failedAt:gate(k.agy).failedAt}:{})};
   });
   server.handle(quotaView,async({action})=>{
     if(action!=="read"){
@@ -171,8 +217,8 @@ export function registerQuota(server:PluginServerContext){
     }
     const k=identity();
     const message=offline?"部分主机未连接，显示可用快照":"";
-    return {host:hosts().label,peer:!offline,notice:notice||message,rows:combined(k)};
+    return {host:hosts().label,peer:!offline,notice:latest(k).failed?failedNotice:notice||message,rows:combined(k)};
   });
   const first=setTimeout(background,2000),timer=setInterval(background,30000);
-  return ()=>{clearTimeout(first);clearInterval(timer);snapshots.clear()};
+  return ()=>{clearTimeout(first);clearInterval(timer);snapshots.clear();gates.clear()};
 }

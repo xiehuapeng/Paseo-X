@@ -23,11 +23,13 @@ Paseo-X 基于 [Paseo](https://github.com/getpaseo/paseo)，把不同 AI Agent �
 
 假设你在工作站上启动了一次代码审查，之后换到笔记本。打开「主机」视图，选中工作站上的原会话，就能继续跟进。每台主机保留自己的账号、工作目录和原生会话库。只有账号匹配时，两端才交换额度快照。
 
-**x.7 新功能**　从[会话文件](docs/portable.md#preview)远程查看原主机上的图片、视频、PDF 和 Office 文档。启用[原生同步](docs/portable.md#codex-sync)后，点击「同步检查」即可同步在线主机。已绑定的会话跟随 Codex 归档和恢复，侧栏绿勾表示提问和已完成轮次的最终答复均已核对。项目和会话可固定顺序并拖动调整。Windows 主机还可选配[豆包工作](docs/portable.md#doubao)。
+**x.8 新功能**　[反重力额度](docs/portable.md#quota)在最近 30 分钟有活动时每 30 分钟查询一次，空闲时改为每 2 小时一次。启用共享的同账号主机可复用查询结果。要在桌面「使用情况」面板打开时按需查询，或通过顶部和反重力卡片的刷新箭头查询官方额度，请另装[桌面额度补丁](docs/portable.md#desktop-quota)。
+
+从[会话文件](docs/portable.md#preview)远程查看原主机上的图片、视频、PDF 和 Office 文档。启用[原生同步](docs/portable.md#codex-sync)后，点击「同步检查」即可同步在线主机。已绑定的 Codex 和反重力会话可跟随原生归档和恢复。项目和会话可固定顺序并拖动调整。Windows 主机还可选配[豆包工作](docs/portable.md#doubao)。
 
 ## Windows 安装
 
-**[下载 0.22.1-x.7 正式版 · Windows x64](https://github.com/xiehuapeng/Paseo-X/releases/download/v0.22.1-x.7/Paseo-X-0.22.1-x.7-windows-x64.zip)** · [SHA-256](https://github.com/xiehuapeng/Paseo-X/releases/download/v0.22.1-x.7/Paseo-X-0.22.1-x.7-windows-x64.sha256) · [更新说明](https://github.com/xiehuapeng/Paseo-X/releases/tag/v0.22.1-x.7)
+**[下载 0.22.1-x.8 正式版 · Windows x64](https://github.com/xiehuapeng/Paseo-X/releases/download/v0.22.1-x.8/Paseo-X-0.22.1-x.8-windows-x64.zip)** · [SHA-256](https://github.com/xiehuapeng/Paseo-X/releases/download/v0.22.1-x.8/Paseo-X-0.22.1-x.8-windows-x64.sha256) · [更新说明](https://github.com/xiehuapeng/Paseo-X/releases/tag/v0.22.1-x.8)
 
 本版支持按会话释放 Codex 占用。已使用 PaseoSetup 启动器的主机启用 [Windows 启动器更新](docs/portable.md#codex) 后，新启动的受管会话空闲 60 秒自动释放，下次发消息时沿用原会话 ID。也可右键或长按侧栏会话查看占用来源，按需释放。
 

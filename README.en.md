@@ -23,11 +23,13 @@ The demo renders the sidebar components in an isolated web preview with sample d
 
 Start a code review on your workstation, then open the Hosts view on your laptop to follow the same session on the workstation. Each host keeps its own accounts, working directories and native session database. Hosts exchange usage snapshots only for matching accounts.
 
-**New in x.7** — Browse [session files](docs/portable.md#preview-en) on paired clients. Enable [native sync](docs/portable.md#codex-sync-en) and tap **同步检查** to sync connected hosts on demand. Linked sessions follow Codex archive and restore actions. A green check confirms matching prompts and final answers for completed turns. Keep projects and chats in a fixed order or drag them to rearrange them. Windows users can also try [Doubao Work](docs/portable.md#doubao-en).
+**New in x.8** — Paseo-X checks [Antigravity usage](docs/portable.md#quota-en) every 30 minutes if there was activity in the past 30 minutes, or every two hours when idle. Connected hosts sharing the same account can reuse the result. Install the [desktop usage patch](docs/portable.md#desktop-quota) to check on opening the Usage panel and enable official queries from the refresh arrows in the panel header and on the Antigravity card.
+
+Browse [session files](docs/portable.md#preview-en) on paired clients. Enable [native sync](docs/portable.md#codex-sync-en) and tap **同步检查** to sync connected hosts on demand. Linked Codex and Antigravity sessions can follow native archive and restore actions. Keep projects and chats in a fixed order or drag them to rearrange them. Windows users can also try [Doubao Work](docs/portable.md#doubao-en).
 
 ## Install on Windows
 
-**[Download 0.22.1-x.7 for Windows x64](https://github.com/xiehuapeng/Paseo-X/releases/download/v0.22.1-x.7/Paseo-X-0.22.1-x.7-windows-x64.zip)** · [SHA-256](https://github.com/xiehuapeng/Paseo-X/releases/download/v0.22.1-x.7/Paseo-X-0.22.1-x.7-windows-x64.sha256) · [Release notes](https://github.com/xiehuapeng/Paseo-X/releases/tag/v0.22.1-x.7)
+**[Download 0.22.1-x.8 for Windows x64](https://github.com/xiehuapeng/Paseo-X/releases/download/v0.22.1-x.8/Paseo-X-0.22.1-x.8-windows-x64.zip)** · [SHA-256](https://github.com/xiehuapeng/Paseo-X/releases/download/v0.22.1-x.8/Paseo-X-0.22.1-x.8-windows-x64.sha256) · [Release notes](https://github.com/xiehuapeng/Paseo-X/releases/tag/v0.22.1-x.8)
 
 On PCs already using the PaseoSetup launcher, install the [optional Windows launcher update](docs/portable.md#codex-launcher). Newly started Codex sessions release their lock after 60 idle seconds and resume under the same ID on the next message. Right-click or long-press a session to check who holds the lock and release it when idle.
 

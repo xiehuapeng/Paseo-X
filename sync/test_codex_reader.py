@@ -39,13 +39,13 @@ class CodexReader(unittest.TestCase):
         """, (str(self.path), str(self.root)))
         self.update("queue_1.sqlite", "CREATE TABLE queued_items (thread_id)")
         self.update("thread_history_1.sqlite", """
-            CREATE TABLE thread_items (thread_id,item_type,item_json,rollout_ordinal,turn_id,item_id);
+            CREATE TABLE thread_items (thread_id,item_type,item_json,rollout_ordinal,turn_id,item_id,created_at_ms);
             CREATE TABLE thread_turns (thread_id,status,rollout_end_ordinal,rollout_ordinal,turn_id,final_agent_item_id);
             CREATE TABLE thread_history_projection_state (thread_id,next_rollout_ordinal,next_rollout_byte_offset);
             INSERT INTO thread_turns VALUES ('s','completed',9,1,'turn','answer');
             INSERT INTO thread_history_projection_state VALUES ('s',10,3);
-            INSERT INTO thread_items VALUES ('s','agentMessage','{"id":"question","text":"async"}',2,'turn','question');
-            INSERT INTO thread_items VALUES ('s','agentMessage','{"id":"answer","text":"done"}',8,'turn','answer');
+            INSERT INTO thread_items VALUES ('s','agentMessage','{"id":"question","text":"async"}',2,'turn','question',1002000);
+            INSERT INTO thread_items VALUES ('s','agentMessage','{"id":"answer","text":"done"}',8,'turn','answer',1008999);
         """)
         self.message("Write", 5)
         self.message("Read", 1)
@@ -66,8 +66,8 @@ class CodexReader(unittest.TestCase):
 
     def message(self, text, ordinal, client="desktop"):
         item = {"clientId": client, "content": [{"type": "text", "text": text}]}
-        self.update("thread_history_1.sqlite", "INSERT INTO thread_items VALUES ('s','userMessage',?,?,'turn',NULL)",
-                    (json.dumps(item), ordinal))
+        self.update("thread_history_1.sqlite", "INSERT INTO thread_items VALUES ('s','userMessage',?,?,'turn',NULL,?)",
+                    (json.dumps(item), ordinal, 1000000 + ordinal * 1000))
 
     def test_order_and_cutoff(self):
         entry, = codex_reader.scan(set(), 1000.5)
@@ -78,6 +78,18 @@ class CodexReader(unittest.TestCase):
         self.assertEqual(entry["title"], "Title")
         self.assertFalse(codex_reader.scan(set(), 1000.6))
         self.assertEqual(codex_reader.scan({"s"}, 1000.6), [entry])
+
+    def test_project_testing_conversation_discovered_on_both_sync_paths(self):
+        self.update("state_5.sqlite", "UPDATE threads SET name='接下来测试一下设备的离线功能'")
+        self.update("thread_history_1.sqlite", "DELETE FROM thread_items WHERE item_type='userMessage'")
+        self.message("接下来测试一下设备的离线功能，帮我记录结果", 1)
+        self.message("继续测试重连", 5)
+        os.utime(self.path,(2000,2000))
+        entry, = codex_reader.scan({}, 1000)
+        self.assertEqual(entry["project"],"Native")
+        for manual in (False,True):
+            self.assertEqual(sync.process(entry,None,{},dict(since=1000,bound=[]),False,manual),"discover")
+        self.assertEqual(sync.process(entry,None,{},dict(since=1000,bound=["codex:s"]),False),"previously-bound")
 
     def archive_fixture(self):
         (self.root/"sync").mkdir()
@@ -93,11 +105,11 @@ class CodexReader(unittest.TestCase):
         (folder/"a.json").write_text(json.dumps(agent),"utf8")
         self.update("state_5.sqlite","UPDATE threads SET archived=1,archived_at=3000")
         self.update("paseo.db", """
-            CREATE TABLE timeline_scopes(id,agent_id,subagent_id);
+            CREATE TABLE timeline_scopes(id,agent_id,subagent_id,epoch,next_seq);
             CREATE TABLE timeline_rows(scope_id,seq_start,retired_by,item_type,row);
             CREATE TABLE timeline_text(scope_id,seq_start,seq,text_json);
             CREATE TABLE agent_message_queue_items(recipient_id);
-            INSERT INTO timeline_scopes VALUES(1,'a',NULL);
+            INSERT INTO timeline_scopes VALUES(1,'a',NULL,'original',5);
             INSERT INTO timeline_rows VALUES
               (1,1,NULL,'user_message','{"item":{"text":"Read"}}'),
               (1,2,NULL,'assistant_message','{"item":{"messageId":"question","text":"async"}}'),
@@ -134,6 +146,58 @@ class CodexReader(unittest.TestCase):
         self.assertEqual(sync.check_history("a",row)[0],"matched")
         self.update("paseo.db", """UPDATE timeline_text SET text_json='"nx"' WHERE seq=2""")
         self.assertEqual(sync.check_history("a",row)[0],"review")
+
+    def test_activity_for_existing_binding_uses_verified_message_times_and_cursor(self):
+        self.archive_fixture()
+        self.update("state_5.sqlite","UPDATE threads SET archived=0,archived_at=NULL")
+        snapshot = (self.root/"agents/a.json").read_bytes()
+        expected = dict(lastUserMessageAt="1970-01-01T00:16:45.000Z",
+                        lastActivityAt="1970-01-01T00:16:48.999Z",epoch="original",seq=4)
+        report=sync.sync_once(0,True)
+        self.assertEqual(report["codexActivity"],{"a":expected})
+        os.utime(self.path, (9000,9000))
+        self.update("paseo.db","UPDATE timeline_scopes SET epoch='replaced',next_seq=11")
+        expected.update(epoch="replaced",seq=10)
+        self.assertEqual(sync.sync_once(0,True,321)["codexActivity"],{"a":expected})
+        self.assertEqual(sync.read_json("status.json")["codexActivity"],{"a":expected})
+        self.assertEqual((self.root/"agents/a.json").read_bytes(),snapshot)
+        self.update("paseo.db","INSERT INTO agent_message_queue_items VALUES ('a')")
+        self.assertEqual(sync.sync_once(0,True)["codexActivity"],{})
+        self.update("paseo.db","DELETE FROM agent_message_queue_items; UPDATE timeline_text SET text_json='\"different\"'")
+        with patch.object(sync,"label",return_value=True):
+            self.assertEqual(sync.sync_once(0,True)["codexActivity"],{})
+
+    def test_activity_after_append_reports_the_post_verification_head(self):
+        self.archive_fixture()
+        self.update("paseo.db","DELETE FROM timeline_rows WHERE seq_start=4; UPDATE timeline_scopes SET next_seq=4")
+        def append(*args,**kwargs):
+            self.update("paseo.db", """
+                INSERT INTO timeline_rows VALUES
+                  (1,4,NULL,'assistant_message','{"item":{"messageId":"answer","text":""}}');
+                UPDATE timeline_scopes SET next_seq=5;
+            """)
+            return "appended"
+        with patch.object(sync,"codex_increment",side_effect=append):
+            report=sync.sync_once(0,True)
+        self.assertEqual(report["items"]["codex:s"],"refreshed")
+        self.assertEqual(report["codexActivity"]["a"]["seq"],4)
+        self.assertEqual(report["codexActivity"]["a"]["lastActivityAt"],"1970-01-01T00:16:48.999Z")
+
+    def test_last_prompt_after_completed_answer_advances_both_times(self):
+        self.archive_fixture()
+        self.message("Later",11)
+        self.update("thread_history_1.sqlite", """
+            INSERT INTO thread_turns VALUES ('s','interrupted',12,10,'new',NULL);
+            UPDATE thread_items SET turn_id='new' WHERE rollout_ordinal=11;
+            UPDATE thread_history_projection_state SET next_rollout_ordinal=13;
+        """)
+        self.update("paseo.db", """
+            INSERT INTO timeline_rows VALUES (1,5,NULL,'user_message','{"item":{"text":"Later"}}');
+            UPDATE timeline_scopes SET next_seq=6;
+        """)
+        latest = sync.sync_once(0,True)["codexActivity"]["a"]
+        self.assertEqual(latest["lastUserMessageAt"],"1970-01-01T00:16:51.000Z")
+        self.assertEqual(latest["lastActivityAt"],latest["lastUserMessageAt"])
 
     def split_answer(self):
         self.archive_fixture()
@@ -390,7 +454,7 @@ class CodexReader(unittest.TestCase):
         prompt = body + "\n" + extra
         native = {"id":"turn3", "content":[{"type":"text","text":body},
                   {"type":"localImage","path":str(image)}, {"type":"text","text":extra}]}
-        self.update("thread_history_1.sqlite", "INSERT INTO thread_items VALUES ('s','userMessage',?,7,'turn',NULL)",
+        self.update("thread_history_1.sqlite", "INSERT INTO thread_items VALUES ('s','userMessage',?,7,'turn',NULL,1007000)",
                     (json.dumps(native),))
         self.update("paseo.db", """
             CREATE TABLE timeline_scopes(id, agent_id, subagent_id);

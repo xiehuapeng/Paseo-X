@@ -93,7 +93,28 @@ async function test(root) {
     assert.equal(stored().state,'appended');
     assert.equal(stored().state,'unchanged');
     await timeline.create(scope,seed);
+    const staleSeed = await timeline.readRows(scope);
+    const exited = Number(execFileSync(process.execPath,['-p','process.pid'],{windowsHide:true}));
+    const stale = () => replay(String(exited),updatedAt);
+    park({wrapperPid:exited,busy:false});
+    fs.writeFileSync(lock,'');
+    assert.deepEqual(stale(),changed);
+    fs.unlinkSync(lock);
+    assert.deepEqual(replay(String(exited),'earlier'),changed);
+    save({lastStatus:'idle',updatedAt,resumeOnStartup:true});
+    assert.deepEqual(stale(),changed);
+    save({lastStatus:'idle',updatedAt});
+    park({wrapperPid:exited,busy:true});
+    assert.deepEqual(stale(),changed);
+    park({wrapperPid:exited,busy:false});
+    assert.deepEqual(await timeline.readRows(scope),staleSeed);
+    assert.equal(stale().state,'appended');
+    assert.equal(stale().state,'unchanged');
+    assert.deepEqual((await timeline.readRows(scope)).map(r=>r.item.text),after.map(r=>r.item.text));
+    console.log('Exited parked launcher: idle snapshot, lock and retry checks OK');
+    await timeline.create(scope,seed);
     const original = await timeline.readRows(scope);
+    fs.unlinkSync(marker);
     save({lastStatus:'idle'});
     assert.deepEqual(replay(), changed);
     assert.deepEqual(parked(), changed);
@@ -237,6 +258,38 @@ async function test(root) {
     await unchanged('unchanged');
     await reset([...partial,assistant('a2','other')]);
     await unchanged();
+    // Desktop resumed an interrupted turn without another user prompt. Paseo stopped at the tool.
+    const {threadItemToTimeline}=await import(pathToFileURL(
+      path.join(server,'dist/server/server/agent/providers/codex-app-server-agent.js')).href);
+    const image={type:'imageView',id:'picture',path:path.join(root,'画面 1.png')};
+    const tool={type:'commandExecution',id:'last-tool',command:'echo ready',status:'completed'};
+    const generated={type:'imageGeneration',id:'created',savedPath:path.join(root,'result.png')};
+    const mapped=async item=>({provider:'codex',item:await threadItemToTimeline(item)});
+    const preview=await mapped(image), boundary=await mapped(tool);
+    const interrupted=[...prefix,preview,boundary];
+    native.exec("UPDATE thread_turns SET status='interrupted',final_agent_item_id=NULL WHERE turn_id='t2';"+
+      "INSERT INTO thread_turns VALUES('fixture-thread','resume','completed','a2',3.8);"+
+      "UPDATE thread_items SET turn_id='resume' WHERE item_id='a2'");
+    for (const [tid,n,item] of [['t2',3.6,image],['t2',3.7,tool],['resume',3.9,generated]]) {
+      insert.run(threadId,tid,item.id,n,JSON.stringify(item),1700000000003);
+    }
+    await reset(interrupted);
+    const existing=await timeline.readRows(scope);
+    assert.equal(replay().state,'appended');
+    const resumed=await timeline.readRows(scope);
+    assert.deepEqual(resumed.slice(0,existing.length),existing);
+    assert.deepEqual(resumed.slice(existing.length).map(r=>r.item.messageId),
+      ['tool-image:created:0','a2','u3','a3','u4','a4']);
+    await unchanged('unchanged');
+    for (const item of [{...preview.item,text:'not the same image'},{...preview.item,messageId:'tool-image:other:0'}]) {
+      await reset([...prefix,{item},boundary]);
+      await unchanged();
+    }
+    await reset([...interrupted,await mapped(generated)]);
+    assert.equal(replay().state,'appended');
+    assert.equal((await timeline.readRows(scope)).filter(r=>r.item.messageId==='tool-image:created:0').length,1);
+    await unchanged('unchanged');
+    console.log('Image replay OK: preview verified, interrupted continuation restored once, mismatches blocked');
     await reset(prefix);
     save({archivedAt:'2026-12-23T00:00:00Z'});
     await unchanged('changed');

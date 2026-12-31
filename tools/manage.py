@@ -64,6 +64,7 @@ def check():
     print("Paseo-X",VERSION,"active")
 
 def test():
+    subprocess.run(["node","--test","tools/test-desktop-history.cjs","tools/test-desktop-paste.cjs","tools/test-desktop-quota.cjs"],cwd=SRC,check=True)
     subprocess.run([sys.executable,"-B","-X","utf8","-m","unittest","discover"],cwd=SRC/"sync",check=True)
     env=os.environ.copy()
     exe=shutil.which("node")

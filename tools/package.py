@@ -19,6 +19,9 @@ def build():
     with zipfile.ZipFile(path) as z:
         required={"setup.cmd","tools/portable.py","tools/runtime/package-lock.json","docs/portable.md",
                   "tools/update_codex.py","codex/launch.cjs","codex/idle.cjs","sync/release.py",
+                  "tools/desktop-history.cjs","tools/desktop-paste.cjs","tools/desktop-quota.cjs",
+                  "paseo-agent-sidebar/client/model-error.tsx","paseo-agent-sidebar/server/quota.ts",
+                  "agy-desktop-usage/index.server.ts","sync/agy_reader.py",
                   "paseo-agent-sidebar/client/release.tsx","paseo-agent-sidebar/server/release.ts",
                   "paseo-agent-sidebar/shared/release.ts","tools/preview_runtime.py",
                   "paseo-agent-sidebar/client/ordering.ts","paseo-agent-sidebar/client/sort.tsx",

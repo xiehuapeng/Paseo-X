@@ -1,15 +1,19 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { EventEmitter, once } from "node:events";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRequire } from "node:module";
 import ts from "typescript";
 import { z } from "zod";
-import { codexArchiveRows, readSync, syncDirectory, syncMonitor } from "../server/sync.ts";
+import { nativeArchiveRows, readSync, syncDirectory, syncMonitor, watchHistory } from "../server/sync.ts";
 import * as sync from "../shared/sync.ts";
 import { archives, view } from "../shared/manage.ts";
 import * as manage from "../shared/manage.ts";
+
+const activity={a:{epoch:"test",seq:14,lastUserMessageAt:"2026-12-28T06:04:51.000Z",
+  lastActivityAt:"2026-12-28T06:12:16.000Z"}};
 
 function fixture(t) {
   const dir=mkdtempSync(join(tmpdir(),"paseo-sync-"));
@@ -31,14 +35,14 @@ test("legacy and isolated hosts never share a sync report",t=>{
   assert.equal(syncDirectory({...env,PASEO_X_SYNC_STATE:home},dir),home);
 });
 
-test("Codex archives persist independently and yield to every manual agent marker",t=>{
+test("native archives persist independently and yield to every manual agent marker",t=>{
   const {dir,write}=fixture(t);
   const path=join(dir,"state.json");
-  const save=codexArchives=>writeFileSync(path,JSON.stringify({codexArchives}));
+  const save=(codexArchives,agyArchives)=>writeFileSync(path,JSON.stringify({codexArchives,agyArchives}));
   const entry={threadId:"private-thread",name:"会话",at:"2026-12-23T11:10:11.000Z"};
   const manual=["hidden","archive","trash"].map(bucket=>({id:bucket,kind:"agent",bucket}));
   manual.push({kind:"project",id:"a",bucket:"hidden"});
-  const rows=()=>codexArchiveRows("laptop",manual,dir);
+  const rows=()=>nativeArchiveRows("laptop",manual,dir);
   assert.deepEqual(rows(),[]);
   writeFileSync(path,'{"bound":[]}');
   assert.deepEqual(rows(),[]);
@@ -50,21 +54,27 @@ test("Codex archives persist independently and yield to every manual agent marke
   assert.deepEqual(archives.output.parse({rows:rows()}),{rows:[row]});
   assert.deepEqual(view.output.parse({items:rows()}).items,[{hostId:"laptop",kind:"agent",id:"a",bucket:"archive"}]);
   assert.deepEqual(readFileSync(path),before);
+  save({a:entry},{b:entry,hidden:entry,archive:entry,trash:entry});
+  const agy={...row,id:"b",source:"agydesktop"};
+  assert.deepEqual(rows(),[row,agy]);
+  save(undefined,{b:entry});
+  assert.deepEqual(rows(),[agy]);
   save({});
   assert.deepEqual(rows(),[]);
 });
 
-test("sidebar RPC forwards Codex markers and checks from the owning host only",async t=>{
+test("sidebar RPC forwards native markers and checks from the owning host only",async t=>{
   const source=readFileSync(new URL("../server/manage.ts",import.meta.url),"utf8");
   const {outputText}=ts.transpileModule(source,{compilerOptions:{
     module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}});
   const local=fixture(t),peer=fixture(t),require=createRequire(import.meta.url);
   const report={finished:Date.now()/1000,watch:true,errors:{}};
-  local.write({...report,codexChecks:{a:"matched"}});
+  local.write({...report,codexChecks:{a:"matched"},codexActivity:activity});
   const doubaoGaps={a:{noQuestion:18,noReply:0,scheduled:true}};
   peer.write({...report,codexChecks:{a:"review"},doubaoPartial:["a"],doubaoGaps});
   writeFileSync(join(peer.dir,"state.json"),JSON.stringify({
     codexArchives:{b:{threadId:"private",at:"2026-12-23T11:10:11Z",name:"已归档"}},
+    agyArchives:{c:{threadId:"private-agy",at:"2026-12-24T11:10:11Z",name:"反重力会话"}},
   }));
   function load(hostId,dir,remote){
     const api={};
@@ -83,7 +93,7 @@ test("sidebar RPC forwards Codex markers and checks from the owning host only",a
     const modules={
       "./hosts":{hosts:()=>({peers:remote?[{id:"peer"}]:[]}),localEndpoint:()=>hostId,endpoint:p=>p.id},
       "./shelf":{readShelf:()=>[]},"../shared/manage":manage,
-      "./sync":{readSync:()=>readSync(dir),codexArchiveRows:(id,manual)=>codexArchiveRows(id,manual,dir)},
+      "./sync":{readSync:()=>readSync(dir),nativeArchiveRows:(id,manual)=>nativeArchiveRows(id,manual,dir)},
       "@getpaseo/client/node":{createHostClient:client},
     };
     new Function("exports","require",outputText)(api,k=>k.startsWith("node:")?require(k):modules[k]);
@@ -91,15 +101,51 @@ test("sidebar RPC forwards Codex markers and checks from the owning host only",a
   }
   const hostId="peer",server=load(hostId,peer.dir),proxy=load("local",local.dir,server);
   assert.deepEqual(view.output.parse(await proxy.listView({hostId:"local"})).codexChecks,{a:"matched"});
+  assert.deepEqual(view.output.parse(await proxy.listView({hostId:"local"})).codexActivity,activity);
   const result=view.output.parse(await proxy.listView({hostId}));
+  assert.equal(result.codexActivity,undefined);
   assert.deepEqual(result.codexChecks,{a:"review"});
   assert.deepEqual(result.doubaoPartial,["a"]);
   assert.deepEqual(result.doubaoGaps,doubaoGaps);
-  assert.deepEqual(result.items,[{hostId,kind:"agent",id:"b",bucket:"archive",provider:undefined}]);
-  const {rows}=archives.output.parse(await proxy.listArchive({hostId}));
-  assert.equal(rows[0].source,"codex");
+  assert.deepEqual(result.items,["b","c"].map(id=>({hostId,kind:"agent",id,bucket:"archive",provider:undefined})));
+  const legacy=archives.output.parse(await proxy.listArchive({hostId}));
+  assert.deepEqual(legacy.rows.map(r=>r.source),["codex"]);
+  const {rows}=archives.output.parse(await proxy.listArchive({hostId,includeAgy:true}));
+  assert.deepEqual(rows.map(r=>r.source),["agydesktop","codex"]);
   assert.ok(!JSON.stringify(rows).includes("private"));
   await assert.rejects(server.manageItem({hostId,kind:"agent",id:"b",action:"preview"}),/在 Codex 中恢复/);
+  await assert.rejects(server.manageItem({hostId,kind:"agent",id:"c",action:"preview"}),/在 反重力 中恢复/);
+});
+
+test("history subscription follows atomic report replacement and manual checks even at the same cursor",async t=>{
+  const {dir,write}=fixture(t);
+  const report={finished:Date.now()/1000,watch:true,errors:{},codexChecks:{a:"matched"},codexActivity:activity};
+  write({...report,errors:{storage:"busy"}});
+  assert.equal(readSync(dir).codexActivity,undefined);
+  assert.equal(readSync(dir,report.finished+301).codexActivity,undefined);
+  write(report);
+  const events=new EventEmitter();
+  const received=[];
+  const stop=watchHistory(async event=>{received.push(event);events.emit("sent");},dir,25);
+  t.after(stop);
+  assert.deepEqual(received,[{activity,manual:undefined}]);
+  async function replace(value) {
+    const sent=once(events,"sent",{signal:AbortSignal.timeout(3500)});
+    writeFileSync(join(dir,"status.tmp"),JSON.stringify(value));
+    renameSync(join(dir,"status.tmp"),join(dir,"status.json"));
+    await sent;
+  }
+  await replace({...report,manualSync:{id:11,ok:true}});
+  assert.deepEqual(received.at(-1),{activity,manual:11});
+  const later={a:{...activity.a,seq:20}};
+  await replace({...report,codexActivity:later,manualSync:{id:11,ok:true}});
+  assert.deepEqual(received.at(-1),{activity:later,manual:11});
+  const combined={...later,agy:{...activity.a,epoch:"agy-epoch",seq:2}};
+  await replace({...report,codexActivity:combined,codexChecks:{a:"matched",agy:"matched"}});
+  assert.deepEqual(received.at(-1).activity,combined);
+  const agyUpdate={...combined,agy:{...combined.agy,seq:3}};
+  await replace({...report,codexActivity:agyUpdate,codexChecks:{a:"matched",agy:"matched"}});
+  assert.deepEqual(received.at(-1).activity,agyUpdate);
 });
 
 test("a recent successful host report alone can supply Codex checks",t=>{
@@ -118,9 +164,9 @@ test("a recent successful host report alone can supply Codex checks",t=>{
   }
 });
 
-function shelfFixture(){
+function shelfFixture(status="idle"){
   const source=readFileSync(new URL("../client/sidebar.tsx",import.meta.url),"utf8");
-  const {outputText}=ts.transpileModule(source+"\nexport {Session,useShelf};",{compilerOptions:{
+  const {outputText}=ts.transpileModule(source+"\nexport {Session,useShelf,verifiedActivity};",{compilerOptions:{
     module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}});
   let cursor=0,interval,provider="codex";
   const state=[], effects=[], timers=new Map(), replies={}, requests=[], views=[];
@@ -139,7 +185,7 @@ function shelfFixture(){
       useState(initial){const n=cursor++;return [state[n]??=initial,v=>state[n]=typeof v==="function"?v(state[n]):v];},
     },
     "@getpaseo/plugin/client":{
-      useAgent:(_,select)=>select({provider,labels:{nativeSync:"matched"},metadata:{},title:"A"}),
+      useAgent:(_,select)=>select({provider,status,labels:{nativeSync:"matched"},metadata:{},title:"A"}),
       useRpc:rpc=>rpc===view?async({hostId})=>{
         views.push(hostId);
         return view.output.parse(replies[hostId]);
@@ -157,17 +203,44 @@ function shelfFixture(){
   const syncState={status:"ok",lastSuccess:Date.now()/1000};
   replies.one={items:[],sync:syncState,codexChecks:{a:"matched"}};
   replies.two={items:[],sync:syncState,codexChecks:{a:"review"}};
-  return {shelf,row,hosts,replies,views,timers,requests,syncState,poll:()=>interval(),
+  return {shelf,row,hosts,replies,views,timers,requests,syncState,verifiedActivity:api.verifiedActivity,poll:()=>interval(),
     stop:()=>effects.forEach(e=>e.stop()),setProvider:p=>{provider=p;}};
 }
 
-test("Codex badges follow only fresh, host-specific reads and clear on failure or expiry",async()=>{
+test("native activity supersedes metadata-only updates but never a newer live turn",()=>{
+  const {verifiedActivity}=shelfFixture();
+  const host={sync:{lastSuccess:Date.parse("2026-12-28T06:30:00Z")/1000},codexActivity:activity};
+  const a={provider:"codex",id:"a",updatedAt:"2026-12-28T06:27:00Z",status:"idle"};
+  assert.deepEqual(verifiedActivity(a,host),activity.a);
+  assert.deepEqual(verifiedActivity({...a,provider:"agydesktop"},host),activity.a);
+  assert.equal(verifiedActivity({...a,provider:"agydesktop",status:"running"},host),undefined);
+  assert.equal(verifiedActivity({...a,status:"running"},host),undefined);
+  assert.equal(verifiedActivity({...a,updatedAt:"2026-12-28T06:32:00Z"},host),undefined);
+  assert.equal(verifiedActivity({...a,provider:"doubao"},host),undefined);
+  assert.equal(verifiedActivity(a,{}),undefined);
+});
+
+test("execution errors and history sync failures remain distinct, even on a matched thread",()=>{
+  const failed=shelfFixture("error").row;
+  assert.match(failed("matched"),/运行出错/);
+  assert.doesNotMatch(failed("matched"),/✓|历史同步失败/);
+  assert.match(failed("retry"),/历史同步失败/);
+  assert.match(failed("retry"),/运行出错/);
+  assert.match(shelfFixture().row("retry"),/历史同步失败/);
+  assert.doesNotMatch(shelfFixture().row("retry"),/运行出错/);
+});
+
+test("Codex and Antigravity badges require fresh host-specific reads and clear on failure or expiry",async()=>{
   const {shelf,row,replies,timers,syncState,poll,stop,setProvider}=shelfFixture();
   const render=()=>shelf().checks;
   assert.doesNotMatch(row(render().one?.a),/✓/);
   await Promise.resolve();
   assert.match(row(render().one.a),/最终答复一致/);
   assert.match(row(render().two.a),/待核对/);
+  setProvider("agydesktop");
+  assert.match(row(render().one.a),/最近一轮的最终答复一致/);
+  assert.match(row(render().two.a),/待核对/);
+  assert.doesNotMatch(row(undefined),/✓/);
   delete replies.one;
   poll();
   await Promise.resolve();

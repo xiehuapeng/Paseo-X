@@ -38,7 +38,7 @@ function checkPrefix(rows, prompts, finals) {
   }
   const count=replies.length;
   let missing;
-  for (const [index,{entry,comments}] of finals) {
+  for (const [index,{entry,comments,continuation}] of finals) {
     if (index>count) continue;
     const stored=replies[index-1];
     const answer=entry.item;
@@ -50,14 +50,18 @@ function checkPrefix(rows, prompts, finals) {
     }
     // Never insert into a past turn, or mistake an unrelated answer for a progress update.
     if (index!==count || rejectedTail || stored.some(unknown)) return;
-    missing=entry;
+    // A resumed turn with no new prompt can start immediately after the last stored tool.
+    const last=rows.at(-1).item;
+    missing=continuation && last.type==='tool_call' && last.callId===continuation.after
+      ? continuation.entries : [entry];
   }
   return {count,missing};
 }
 
 async function main() {
-  const [server, file, agentId, threadId, expected, home, owner='0'] = process.argv.slice(2);
+  const [server, file, agentId, threadId, expected, home, owner='0', updatedAt] = process.argv.slice(2);
   const wrapperPid = Number(owner);
+  const lock=path.join(require('node:os').homedir(),'.codex','thread-writer-locks',threadId+'.lock');
   function eligible() {
     try {
       const read = name => JSON.parse(fs.readFileSync(name,'utf8').replace(/^\uFEFF/,''));
@@ -70,7 +74,6 @@ async function main() {
           a.previousSessions?.some(p=>p.provider==='codex' && p.sessionId===threadId)) return;
       if (wrapperPid===0) return a.lastStatus==='closed' ? a : undefined;
       if (owner.startsWith('stored:')) {
-        const lock=path.join(require('node:os').homedir(),'.codex','thread-writer-locks',threadId+'.lock');
         return a.lastStatus==='idle' && !a.resumeOnStartup && a.updatedAt===owner.slice(7) &&
           !fs.existsSync(lock) && !fs.existsSync(path.join(home,'paseo-x','idle',threadId+'.json')) ? a : undefined;
       }
@@ -78,7 +81,13 @@ async function main() {
       const marker = read(path.join(home,'paseo-x','idle',threadId+'.json'));
       if (marker.pid!==0 || marker.parked!==true || marker.wrapperPid!==wrapperPid ||
           marker.agentId!==agentId || marker.threadId!==threadId) return;
-      process.kill(wrapperPid,0); // Signal 0 checks liveness without sending a signal.
+      try {
+        process.kill(wrapperPid,0); // Signal 0 checks liveness without sending a signal.
+      } catch (error) {
+        // A parked launcher can exit before clearing its marker. Recheck the idle snapshot at commit.
+        if (error.code!=='ESRCH' || marker.busy!==false || !updatedAt || a.updatedAt!==updatedAt ||
+            a.resumeOnStartup || fs.existsSync(lock)) return;
+      }
       return a;
     } catch { return; }
   }
@@ -102,10 +111,15 @@ async function main() {
     snapshot=turns(native);
     if (!['completed','interrupted','failed'].includes(snapshot.at(-1)?.status)) return changed();
     const completed=new Map(snapshot.filter(t=>t.status==='completed').map(t=>[t.turn_id,t.final_agent_item_id]));
+    const interrupted=new Set(snapshot.filter(t=>t.status==='interrupted').map(t=>t.turn_id));
     const rows=native.prepare(`SELECT turn_id,item_id,item_json,created_at_ms FROM thread_items
       WHERE thread_id=? ORDER BY rollout_ordinal`).iterate(threadId);
-    let comments=new Map();
+    let comments=new Map(), turnId, resumeAt;
     for (const row of rows){
+      if (row.turn_id!==turnId) {
+        resumeAt=interrupted.has(turnId) ? entries.length : undefined;
+        turnId=row.turn_id;
+      }
       const raw=JSON.parse(row.item_json);
       const item=await threadItemToTimeline(raw,{cwd:agent.cwd});
       if (!item)continue;
@@ -114,11 +128,17 @@ async function main() {
         if (!item.text.trim()) return changed();
         prompts.push(item);
         comments=new Map();
+        resumeAt=undefined;
       } else if (completed.get(row.turn_id)===row.item_id) {
         if (!prompts.length || raw.type!=='agentMessage' || item.type!=='assistant_message' || !item.messageId ||
             !item.text.trim() || finals.has(prompts.length)) return changed();
-        finals.set(prompts.length,{entry,comments});
-      } else if (raw.type==='agentMessage' && item.type==='assistant_message' && item.messageId) {
+        const prior=resumeAt ? entries[resumeAt-1].item : undefined;
+        const continuation=prior?.type==='tool_call' && prior.callId
+          ? {after:prior.callId,entries:[...entries.slice(resumeAt),entry]} : undefined;
+        finals.set(prompts.length,{entry,comments,continuation});
+      } else if (['agentMessage','imageView','imageGeneration'].includes(raw.type) &&
+                 item.type==='assistant_message' && item.messageId) {
+        // Codex renders tool images as assistant messages. Verify their mapped ID and Markdown too.
         comments.set(item.messageId,item.text);
       }
       entries.push(entry);
@@ -151,7 +171,7 @@ async function main() {
     const before=await inspect();
     if (!before) return rollback('diverged');
     // Official reconciliation starts at the next prompt and skips a missing trailing answer.
-    if (before.missing) await timeline.append(scope,[before.missing]);
+    if (before.missing) await timeline.append(scope,before.missing);
     const result=await timeline.reconcileProviderHistory(scope,entries,{publish:()=>{}});
     if (!['appended','unchanged'].includes(result.kind)) return rollback(result.kind);
     const after=await inspect();

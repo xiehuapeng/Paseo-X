@@ -58,21 +58,22 @@ function transform(source) {
   return Buffer.from(source);
 }
 
-function run(action,resources,backup) {
+function run(action,resources,backup,layer={transform,accepted:[original]}) {
   const file=path.join(resources,'app-dist','_expo','static','js','web',name);
   const suffixes=['.br','.gz',''];
   const read=prefix=>suffixes.map(s=>fs.readFileSync(prefix+s));
   const stored=path.join(backup,name);
   const current=read(file);
   const baseline=fs.existsSync(stored)?read(stored):current;
-  if(hash(baseline[2])!==original || hash(zlib.brotliDecompressSync(baseline[0]))!==original ||
-     hash(zlib.gunzipSync(baseline[1]))!==original)throw Error('Unsupported official bundle');
-  const patched=transform(baseline[2].toString());
+  const originalHash=hash(baseline[2]);
+  if(!layer.accepted.includes(originalHash) || hash(zlib.brotliDecompressSync(baseline[0]))!==originalHash ||
+     hash(zlib.gunzipSync(baseline[1]))!==originalHash)throw Error('Unsupported official bundle');
+  const patched=layer.transform(baseline[2].toString());
   const digest=hash(patched);
   const state=current=>[zlib.brotliDecompressSync(current[0]),zlib.gunzipSync(current[1]),current[2]].map(hash);
   const active=state(current);
-  if(!active.every(x=>x===original||x===digest))throw Error('Other renderer modifications detected');
-  if(action==='check')return active.every(x=>x===digest)?'patched':active.every(x=>x===original)?'original':'mixed';
+  if(!active.every(x=>x===originalHash||x===digest))throw Error('Other renderer modifications detected');
+  if(action==='check')return active.every(x=>x===digest)?'patched':active.every(x=>x===originalHash)?'original':'mixed';
   if(!['install','restore'].includes(action))throw Error('Use check, install or restore');
   if(!fs.existsSync(stored)){
     fs.mkdirSync(backup,{recursive:true});
@@ -87,7 +88,7 @@ function run(action,resources,backup) {
   const done=[];
   try{
     suffixes.forEach((s,i)=>{write(s,target[i]);done.push(i)});
-    if(!state(read(file)).every(h=>h===(action==='install'?digest:original)))throw Error('Verification failed');
+    if(!state(read(file)).every(h=>h===(action==='install'?digest:originalHash)))throw Error('Verification failed');
   }catch(error){
     for(const i of done)write(suffixes[i],current[i]);
     throw error;
@@ -95,4 +96,4 @@ function run(action,resources,backup) {
   return action==='install'?'patched':'original';
 }
 if(require.main===module)console.log(run(...process.argv.slice(2)));
-module.exports={name,transform,collect,size,paste,run};
+module.exports={name,original,transform,collect,size,paste,run};
